@@ -3,46 +3,58 @@
 use super::*;
 
 impl App {
-    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.show_settings {
-            return;
-        }
-        let mut open = true;
+    pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal();
         let before = self.lib.settings.clone();
-        egui::Window::new("Settings").open(&mut open).default_size([620.0, 520.0]).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (t, n) in [
-                    (SettingsTab::General, "General"),
-                    (SettingsTab::Vpn, "VPN"),
-                    (SettingsTab::Security, "Security & Sync"),
-                    (SettingsTab::Highlights, "Highlights"),
-                    (SettingsTab::About, "About"),
-                ] {
-                    ui.selectable_value(&mut self.settings_tab, t, n);
+        ui::page_header(ui, &p, "Settings", "Saved in the encrypted vault", |_| {});
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (t, n) in [
+                (SettingsTab::General, "General"),
+                (SettingsTab::Vpn, "VPN"),
+                (SettingsTab::Security, "Security & Sync"),
+                (SettingsTab::Highlights, "Highlights"),
+                (SettingsTab::About, "About"),
+            ] {
+                let sel = self.settings_tab == t;
+                let b =
+                    egui::Button::new(RichText::new(n).color(if sel { p.text } else { p.muted }))
+                        .fill(if sel {
+                            p.accent_soft
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE);
+                if ui.add(b).clicked() {
+                    self.settings_tab = t;
                 }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| match self.settings_tab {
-                SettingsTab::General => self.settings_general(ui),
-                SettingsTab::Vpn => self.settings_vpn(ui),
-                SettingsTab::Security => self.settings_security(ui),
-                SettingsTab::Highlights => self.settings_highlights(ui),
-                SettingsTab::About => {
-                    ui.heading("sshield");
-                    ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("Free and open source (Apache-2.0). No accounts, no telemetry (the optional update check only contacts GitHub), no paywalls.");
-                    ui.label(format!("Data directory: {}", self.data_dir.display()));
-                    ui.separator();
-                    ui.checkbox(&mut self.lib.settings.check_updates, "Check for updates at startup (contacts api.github.com only)");
-                    if ui.button("Check for updates now").clicked() {
-                        self.check_update(true);
+            }
+        });
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(760.0);
+            ui::card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match self.settings_tab {
+                    SettingsTab::General => self.settings_general(ui),
+                    SettingsTab::Vpn => self.settings_vpn(ui),
+                    SettingsTab::Security => self.settings_security(ui),
+                    SettingsTab::Highlights => self.settings_highlights(ui),
+                    SettingsTab::About => {
+                        ui.label(RichText::new("sshield").size(18.0).strong());
+                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(p.muted));
+                        ui.add_space(4.0);
+                        ui.label("Free and open source (Apache-2.0). No accounts, no telemetry, no paywalls. The optional update check only contacts GitHub.");
+                        ui.label(RichText::new(format!("Data directory: {}", self.data_dir.display())).color(p.muted));
+                        ui.add_space(8.0);
+                        ui.checkbox(&mut self.lib.settings.check_updates, "Check for updates at startup");
+                        if ui.button("Check for updates now").clicked() {
+                            self.check_update(true);
+                        }
                     }
                 }
             });
         });
-        if !open {
-            self.show_settings = false;
-        }
         if before != self.lib.settings {
             self.dirty = true;
             self.apply_theme();

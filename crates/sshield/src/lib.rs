@@ -5,6 +5,7 @@ mod app;
 mod sftp_view;
 mod term;
 mod theme;
+mod ui;
 mod update;
 
 fn run(opts: eframe::NativeOptions) -> eframe::Result {

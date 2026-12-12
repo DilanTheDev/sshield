@@ -2,6 +2,7 @@ use crate::agent;
 use crate::sftp_view::SftpTab;
 use crate::term::TermView;
 use crate::theme::{self, c, Theme};
+use crate::ui;
 use eframe::egui::{self, Align, Layout, RichText};
 use futures::future::BoxFuture;
 use sshield_core::forward::{self, ForwardHandle};
@@ -51,6 +52,7 @@ enum HomeView {
     Keychain,
     History,
     Tunnels,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -420,7 +422,6 @@ pub struct App {
     search: String,
     quick: String,
     editor: Option<HostEditor>,
-    show_settings: bool,
     settings_tab: SettingsTab,
     show_snippets: bool,
     show_schedules: bool,
@@ -511,7 +512,6 @@ impl App {
             search: String::new(),
             quick: String::new(),
             editor: None,
-            show_settings: false,
             settings_tab: SettingsTab::General,
             show_snippets: false,
             show_schedules: false,
@@ -548,6 +548,11 @@ impl App {
             confirm_delete: None,
             sel_identity: None,
         }
+    }
+
+    /// Design-system colours for the current theme.
+    fn pal(&self) -> ui::Palette {
+        ui::palette(&self.theme, self.lib.settings.accent)
     }
 
     fn vault_path(&self) -> PathBuf {
@@ -710,7 +715,6 @@ impl App {
         self.lib = Library::default();
         self.pw.clear();
         self.pw2.clear();
-        self.show_settings = false;
         self.editor = None;
         self.sync = SyncConfig::default();
         self.sync_conflict = None;

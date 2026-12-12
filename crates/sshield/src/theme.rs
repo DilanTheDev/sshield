@@ -332,41 +332,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// Style the whole app from the terminal theme so UI and terminal feel like one piece.
+/// Style the whole app from the terminal theme (see `ui` for the design system).
 pub fn apply_visuals(ctx: &egui::Context, t: &Theme, accent: u32, scale: f32) {
-    let mut v = if t.dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    let bg = c(t.bg);
-    let fg = c(t.fg);
-    let accent = c(accent);
-    let toward = if t.dark {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
-    };
-    let panel = mix(bg, toward, 0.25);
-    v.panel_fill = panel;
-    v.window_fill = mix(bg, toward, 0.1);
-    v.extreme_bg_color = mix(bg, toward, 0.35);
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, mix(panel, fg, 0.16));
-    v.faint_bg_color = mix(panel, fg, 0.04);
-    v.override_text_color = Some(fg);
-    v.selection.bg_fill = mix(bg, accent, 0.45);
-    v.selection.stroke = egui::Stroke::new(1.0, accent);
-    v.hyperlink_color = accent;
-    let r = egui::CornerRadius::same(7);
-    v.widgets.noninteractive.corner_radius = r;
-    v.widgets.inactive.corner_radius = r;
-    v.widgets.hovered.corner_radius = r;
-    v.widgets.active.corner_radius = r;
-    v.widgets.inactive.weak_bg_fill = mix(panel, fg, 0.07);
-    v.widgets.hovered.weak_bg_fill = mix(panel, accent, 0.30);
-    v.widgets.active.weak_bg_fill = mix(panel, accent, 0.50);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
-    v.window_corner_radius = egui::CornerRadius::same(10);
-    ctx.set_visuals(v);
-    ctx.set_zoom_factor(scale.clamp(0.7, 2.0));
+    crate::ui::apply(ctx, t, accent, scale);
 }
