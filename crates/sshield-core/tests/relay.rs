@@ -21,15 +21,7 @@ async fn host_and_guest_exchange_encrypted_frames() {
     };
     let link = ShareLink::create(&server).unwrap();
     // guest cannot join before the host is online
-    let guest_link = ShareLink::parse(
-        &link
-            .to_link()
-            .replace("sshield://share?s=", "sshield://share?s="),
-    )
-    .unwrap_or_else(|_| {
-        // http://localhost is allowed by parse
-        panic!("parse failed")
-    });
+    let guest_link = ShareLink::parse(&link.to_link()).expect("share link should parse");
     assert!(connect(&guest_link, Role::Guest, || {}).await.is_err());
 
     let host = connect(&link, Role::Host, || {}).await.unwrap();

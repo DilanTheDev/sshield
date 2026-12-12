@@ -373,8 +373,10 @@ mod tests {
         let mut c = Host::new("c", "c", "u");
         b.jump = Some(a.id.clone());
         c.jump = Some(b.id.clone());
-        let mut lib = Library::default();
-        lib.hosts = vec![a.clone(), b.clone(), c.clone()];
+        let mut lib = Library {
+            hosts: vec![a.clone(), b.clone(), c.clone()],
+            ..Default::default()
+        };
         let chain = lib.jump_chain(&c).unwrap();
         assert_eq!(
             chain.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(),
