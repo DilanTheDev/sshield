@@ -262,7 +262,7 @@ mod tests {
     fn cookie_is_swapped_in_both_byte_orders() {
         let fake = [7u8; 16];
         let real = [9u8; 16];
-        for order in [b'B', b'l'] {
+        for order in *b"Bl" {
             let s = setup(order, COOKIE_PROTO.as_bytes(), &fake);
             let out = rewrite_setup(&s, &fake, Some(&real)).unwrap();
             assert_eq!(out, setup(order, COOKIE_PROTO.as_bytes(), &real));

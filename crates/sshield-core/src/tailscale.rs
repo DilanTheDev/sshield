@@ -71,7 +71,7 @@ pub fn parse_status(json: &str, username: &str) -> Result<Vec<Host>, String> {
         }
         hosts.push(h);
     }
-    hosts.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    hosts.sort_by_key(|h| h.label.to_lowercase());
     Ok(hosts)
 }
 

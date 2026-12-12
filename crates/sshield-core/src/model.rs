@@ -164,6 +164,15 @@ impl Host {
         }
     }
 
+    /// Short address for display: `user@host:port`, `telnet host:port` or `serial COM3 @ 9600`.
+    pub fn address(&self) -> String {
+        match &self.protocol {
+            Protocol::Ssh => format!("{}@{}:{}", self.username, self.hostname, self.port),
+            Protocol::Telnet => format!("telnet {}:{}", self.hostname, self.port),
+            Protocol::Serial { device, baud } => format!("serial {device} @ {baud}"),
+        }
+    }
+
     /// The command that attaches to this host's tmux session, if one is configured.
     /// The name is restricted to safe characters so it can never inject shell syntax.
     pub fn tmux_command(&self) -> Option<String> {

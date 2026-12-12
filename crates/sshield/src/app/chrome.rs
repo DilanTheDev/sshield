@@ -320,10 +320,7 @@ impl App {
                     match self.tabs.get(self.active).map(|t| &t.kind) {
                         Some(TabKind::Term(tt)) => {
                             let (cols, rows) = tt.term.size();
-                            ui.label(small(format!(
-                                "{}@{}:{}",
-                                tt.host.username, tt.host.hostname, tt.host.port
-                            )));
+                            ui.label(small(tt.host.address()));
                             if !tt.via.is_empty() {
                                 ui.label(small(tt.via.clone()));
                             }

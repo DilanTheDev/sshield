@@ -21,6 +21,14 @@ and adds one thing it doesn't have: **force all SSH traffic through WireGuard or
 | **Terminal** | Full VT/xterm emulation (256 + true colour, alt-screen, bracketed paste, wide/CJK chars), 10 000-line scrollback (configurable), selection + copy-on-select, 10 built-in themes, custom font file, keyword highlighting. |
 | **Hosts** | Groups, tags, favourites, recents, search, quick-connect (`user@host:port`), Ctrl+K command palette, import from `~/.ssh/config`. |
 | **Auth** | Password, saved keys (Ed25519 generator built in; OpenSSH / PEM / PuTTY `.ppk` import), key files, keyboard-interactive (2FA / OTP prompts). |
+| **Certificates & agents** | OpenSSH user certificates on keychain keys; trusted host-certificate authorities (`@cert-authority` patterns); login with the system SSH agent (OpenSSH agent, Pageant, and so hardware keys held by an agent); password from a command (`op read …`, `pass show …`, `bw get password …`). |
+| **Forwarding** | Agent forwarding (system agent, or a built-in agent holding only that host's keychain key) and X11 forwarding with a throwaway cookie. Both off by default, per host. |
+| **Stay connected** | Per-host auto-reconnect with back-off, and an optional tmux session that is re-attached on every connect. |
+| **Split panes** | Split right / down (`Ctrl+Shift+D` / `Ctrl+Shift+E`), each pane its own session. |
+| **Telnet & serial** | Plain Telnet (clearly marked unencrypted) and serial consoles for switches and boards; not on Android. |
+| **Containers** | List Docker / Podman containers and Kubernetes pods on a connected host and open a shell in one. |
+| **Macros** | Record the commands you run and save them as a snippet. |
+| **Tailscale** | Import the devices of the local tailnet as hosts. |
 | **Jump hosts** | Unlimited `ProxyJump` chains, cycle-checked. Each hop's host key is verified. |
 | **Port forwarding** | Local `-L`, remote `-R`, dynamic SOCKS5 `-D`; start automatically per host; live connection counters; stop with one click. |
 | **SFTP** | Dual-pane browser (local ⇄ remote), upload/download with progress, mkdir, rename, recursive delete. Reuses the terminal's connection — no second login. |
@@ -92,7 +100,12 @@ Cross-checked for Windows with `cargo check --target x86_64-pc-windows-gnu` (CI 
 Windows VPN yet** — please try them and report. Likewise real WireGuard/OpenVPN tunnels were not available in the
 development sandbox; the lifecycle code paths are unit-tested for command construction, not executed.
 
-Not implemented (yet): SSH agent / agent forwarding, split panes, host-certificates, X11 forwarding, mouse reporting
+Tested against a real OpenSSH server (`crates/sshield-core/tests/openssh.rs`): host and user certificates, agent login,
+agent forwarding, X11 forwarding, password commands and tmux re-attach. Telnet, split panes, auto-reconnect, the container
+picker and macro recording were exercised in the GUI under Xvfb. **Not run on real hardware or services:** serial ports,
+Pageant / the Windows OpenSSH agent pipe, FIDO2 keys, password-manager CLIs, real Docker / Kubernetes, a real tailnet.
+
+Not implemented (yet): Mosh, direct FIDO2 (`sk-`) keys without an agent, mouse reporting
 for TUI apps, multi-device *merge* sync (the sync folder is a one-way mirror), team vaults, mobile apps, biometrics/OS-keychain unlock.
 
 ## Layout

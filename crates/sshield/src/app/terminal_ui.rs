@@ -61,7 +61,7 @@ impl App {
                     // keep scrollback visible above the message
                     let pending = tt.reconnect;
                     egui::Panel::bottom(("closed_bar", tab_id)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.colored_label(c(theme.ansi[3]), &msg);
                             match pending {
                                 Some((when, attempt)) => {
@@ -338,7 +338,15 @@ impl App {
                     rec.push(l.trim().to_string());
                 }
             }
-            self.mutate(|lib| lib.push_history(&l));
+            // Telnet and serial logins are typed in the clear at a prompt, so a line there may
+            // be a username or password: keep those out of the saved history.
+            let is_ssh = match self.tabs.get(idx).map(|t| &t.kind) {
+                Some(TabKind::Term(tt)) => tt.host.protocol.is_ssh(),
+                _ => true,
+            };
+            if is_ssh {
+                self.mutate(|lib| lib.push_history(&l));
+            }
         }
         if let (Some(conn), Some(host)) = (open_sftp, sftp_host) {
             let title = format!("SFTP · {}", host.label);
@@ -439,6 +447,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .default_width(560.0)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
             .show(ctx, |ui| match &picker.list {
                 None => {
                     ui.horizontal(|ui| {

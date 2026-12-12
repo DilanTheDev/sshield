@@ -364,7 +364,7 @@ async fn real_openssh_server() {
         getrandom::fill(&mut b).unwrap();
         h.tmux_session = format!("sshield-test-{}", u32::from_le_bytes(b));
         let conn = connector(&kh, ids.clone()).connect(&h, &[]).await.unwrap();
-        let mut sh = open_shell(&conn, &h, 100, 30).await.unwrap();
+        let sh = open_shell(&conn, &h, 100, 30).await.unwrap();
         sh.tx
             .send(ShellCmd::Input(
                 b"export KEEP=survived-$((20+3))\n".to_vec(),

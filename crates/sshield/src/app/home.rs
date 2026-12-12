@@ -594,16 +594,24 @@ impl App {
                                 ui.text_edit_singleline(&mut ed.host.username);
                                 ui.end_row();
                                 ui.label("Authentication");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.selectable_value(&mut ed.auth_kind, 0, "Ask");
-                                    ui.selectable_value(&mut ed.auth_kind, 1, "Password");
-                                    ui.selectable_value(&mut ed.auth_kind, 2, "Saved key");
-                                    ui.selectable_value(&mut ed.auth_kind, 3, "Key file");
-                                    ui.selectable_value(&mut ed.auth_kind, 4, "SSH agent")
-                                        .on_hover_text("Keys held by your system SSH agent: hardware security keys (FIDO2 / YubiKey) and password-manager agents such as 1Password or Bitwarden.");
-                                    ui.selectable_value(&mut ed.auth_kind, 5, "Command")
-                                        .on_hover_text("Run a command on this computer that prints the password, e.g. a password-manager CLI.");
-                                });
+                                {
+                                    let names = [
+                                        "Ask every time",
+                                        "Password",
+                                        "Saved key (Keychain)",
+                                        "Key file",
+                                        "SSH agent / security key",
+                                        "Password from a command",
+                                    ];
+                                    egui::ComboBox::from_id_salt("auth_kind")
+                                        .width(220.0)
+                                        .selected_text(names[ed.auth_kind.min(5)])
+                                        .show_ui(ui, |ui| {
+                                            for (i, n) in names.iter().enumerate() {
+                                                ui.selectable_value(&mut ed.auth_kind, i, *n);
+                                            }
+                                        });
+                                }
                                 ui.end_row();
                                 match ed.auth_kind {
                                     1 => {
@@ -648,7 +656,7 @@ impl App {
                                     }
                                     4 => {
                                         ui.label("");
-                                        ui.small("Uses the agent running on this computer. Touch your security key when it blinks.");
+                                        ui.small("Uses the SSH agent on this computer: hardware security keys (FIDO2 / YubiKey)\nand password-manager agents (1Password, Bitwarden). Touch your key when it blinks.");
                                         ui.end_row();
                                     }
                                     5 => {
@@ -941,13 +949,10 @@ pub(super) fn host_grid(
                                 );
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!(
-                                            "{}@{}:{}",
-                                            h.username, h.hostname, h.port
-                                        ))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(p.muted),
+                                        RichText::new(h.address())
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(p.muted),
                                     )
                                     .truncate()
                                     .selectable(false),
@@ -1005,7 +1010,7 @@ pub(super) fn host_grid(
                             if ui.add(ui::primary(p, "Connect")).clicked() {
                                 actions.push(Action::Connect(h.id.clone()));
                             }
-                            if ui.button("SFTP").clicked() {
+                            if h.protocol.is_ssh() && ui.button("SFTP").clicked() {
                                 actions.push(Action::Sftp(h.id.clone()));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

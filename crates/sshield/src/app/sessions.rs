@@ -58,7 +58,9 @@ impl App {
         else {
             return;
         };
-        let (a, host) = (*id, tt.host.clone());
+        let (a, mut host) = (*id, tt.host.clone());
+        // Attaching both panes to the same tmux session would only mirror one screen.
+        host.tmux_session.clear();
         self.open_host(host);
         let b = self.tabs[self.active].id;
         self.split = Some(Split { a, b, side_by_side });
