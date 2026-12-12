@@ -1,0 +1,426 @@
+//! Settings window.
+
+use super::*;
+
+impl App {
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let before = self.lib.settings.clone();
+        egui::Window::new("Settings").open(&mut open).default_size([620.0, 520.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (t, n) in [
+                    (SettingsTab::General, "General"),
+                    (SettingsTab::Vpn, "VPN"),
+                    (SettingsTab::Security, "Security & Sync"),
+                    (SettingsTab::Highlights, "Highlights"),
+                    (SettingsTab::About, "About"),
+                ] {
+                    ui.selectable_value(&mut self.settings_tab, t, n);
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| match self.settings_tab {
+                SettingsTab::General => self.settings_general(ui),
+                SettingsTab::Vpn => self.settings_vpn(ui),
+                SettingsTab::Security => self.settings_security(ui),
+                SettingsTab::Highlights => self.settings_highlights(ui),
+                SettingsTab::About => {
+                    ui.heading("sshield");
+                    ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("Free and open source (Apache-2.0). No accounts, no telemetry (the optional update check only contacts GitHub), no paywalls.");
+                    ui.label(format!("Data directory: {}", self.data_dir.display()));
+                    ui.separator();
+                    ui.checkbox(&mut self.lib.settings.check_updates, "Check for updates at startup (contacts api.github.com only)");
+                    if ui.button("Check for updates now").clicked() {
+                        self.check_update(true);
+                    }
+                }
+            });
+        });
+        if !open {
+            self.show_settings = false;
+        }
+        if before != self.lib.settings {
+            self.dirty = true;
+            self.apply_theme();
+        }
+    }
+
+    pub(super) fn settings_general(&mut self, ui: &mut egui::Ui) {
+        let st = &mut self.lib.settings;
+        egui::Grid::new("gen")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Theme");
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(st.theme.clone())
+                    .show_ui(ui, |ui| {
+                        for t in theme::themes() {
+                            ui.selectable_value(&mut st.theme, t.name.to_string(), t.name);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Accent colour");
+                let mut col = c(st.accent);
+                if ui.color_edit_button_srgba(&mut col).changed() {
+                    st.accent = ((col.r() as u32) << 16) | ((col.g() as u32) << 8) | col.b() as u32;
+                }
+                ui.end_row();
+                ui.label("Terminal font size");
+                ui.add(egui::Slider::new(&mut st.font_size, 8.0..=32.0));
+                ui.end_row();
+                ui.label("Font file (.ttf)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut st.font_family)
+                        .hint_text(r"C:\Windows\Fonts\CascadiaMono.ttf"),
+                );
+                ui.end_row();
+                ui.label("UI scale");
+                ui.add(egui::Slider::new(&mut st.ui_scale, 0.8..=1.8));
+                ui.end_row();
+                ui.label("Scrollback lines");
+                ui.add(
+                    egui::DragValue::new(&mut st.scrollback)
+                        .range(0..=200_000)
+                        .speed(100),
+                );
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut st.copy_on_select, "Copy on select");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(
+                    &mut st.wheel_sends_arrows,
+                    "Mouse wheel sends arrow keys in full-screen apps (tmux, less, vim)",
+                );
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut st.cursor_blink, "Blinking cursor");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut st.log_sessions, "Log sessions to files (raw output)");
+                ui.end_row();
+                if st.log_sessions {
+                    ui.label("Log folder");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.log_dir)
+                            .hint_text("(default: data dir/logs)"),
+                    );
+                    ui.end_row();
+                }
+            });
+        ui.small("Scrollback applies to newly opened sessions.");
+    }
+
+    pub(super) fn settings_vpn(&mut self, ui: &mut egui::Ui) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let rt = self.rt.clone();
+        let mgr = self.vpn.clone();
+        let p = &mut self.lib.settings.vpn;
+        ui.heading("Force SSH through a VPN");
+        ui.label("When enabled, every SSH connection is (1) refused unless the tunnel interface is up, (2) refused unless the OS routes the destination through that interface, and (3) bound to that interface at the socket level. There is no fallback to your normal connection.");
+        ui.add_space(6.0);
+        ui.checkbox(&mut p.enabled, "Require VPN for all SSH connections");
+        ui.small("Per-host overrides (always / never) are in each host's settings.");
+        ui.add_space(4.0);
+        egui::Grid::new("vpn").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Tunnel type");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut p.kind, VpnKind::WireGuard, "WireGuard");
+                ui.selectable_value(&mut p.kind, VpnKind::OpenVpn, "OpenVPN");
+                ui.selectable_value(&mut p.kind, VpnKind::Existing, "Already running");
+            });
+            ui.end_row();
+            if p.kind != VpnKind::Existing {
+                ui.label(if p.kind == VpnKind::WireGuard { "Config (.conf)" } else { "Config (.ovpn)" });
+                ui.text_edit_singleline(&mut p.config_path);
+                ui.end_row();
+            }
+            ui.label("Interface name");
+            ui.add(egui::TextEdit::singleline(&mut p.interface).hint_text(match p.kind {
+                VpnKind::WireGuard => "(default: config file name, e.g. wg0)",
+                VpnKind::OpenVpn => "e.g. tun0  /  \"OpenVPN Data Channel Offload\"  /  \"Local Area Connection\"",
+                VpnKind::Existing => "name of the VPN adapter",
+            }));
+            ui.end_row();
+            if p.kind != VpnKind::Existing {
+                ui.label("Executable");
+                ui.add(egui::TextEdit::singleline(&mut p.executable).hint_text("(auto: wg-quick / wireguard.exe / openvpn)"));
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut p.auto_start, "Start the tunnel automatically when needed");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut p.auto_stop, "Stop it again when the last session closes / app exits");
+                ui.end_row();
+                ui.label("Start timeout (s)");
+                ui.add(egui::DragValue::new(&mut p.start_timeout_secs).range(5..=180));
+                ui.end_row();
+            }
+            ui.label("");
+            ui.checkbox(&mut p.fail_closed, "Fail closed if the route can't be verified (recommended)");
+            ui.end_row();
+        });
+        ui.add_space(6.0);
+        ui.small("Starting a tunnel needs administrator/root rights (WireGuard service install on Windows, wg-quick/openvpn on Linux). If you'd rather not run sshield elevated, start the VPN yourself and choose “Already running”.");
+        ui.small("Hostnames are resolved by the system resolver before the connection is pinned; use IP addresses or VPN-provided DNS if DNS leakage matters.");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Test against");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.vpn_test_target)
+                    .hint_text("IP of an SSH host")
+                    .desired_width(180.0),
+            );
+            if ui.button("Test VPN").clicked() {
+                let policy = p.clone();
+                let target = self.vpn_test_target.trim().to_string();
+                rt.spawn(async move {
+                    let msg = async {
+                        let b = mgr.ensure_up(&policy).await.map_err(|e| e.to_string())?;
+                        let mut s = format!("Tunnel '{}' is up", b.iface);
+                        if !target.is_empty() {
+                            let ip: std::net::IpAddr = target
+                                .parse()
+                                .map_err(|_| "test target must be an IP address".to_string())?;
+                            vpn::verify_route(&b, ip, true)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            s.push_str(&format!("; {ip} is routed through it"));
+                        }
+                        Ok::<_, String>(s)
+                    }
+                    .await;
+                    let _ = tx.send(UiMsg::Toast(match msg {
+                        Ok(s) => s,
+                        Err(e) => format!("VPN test failed: {e}"),
+                    }));
+                    ctx.request_repaint();
+                });
+            }
+        });
+    }
+
+    pub(super) fn settings_keys(&mut self, ui: &mut egui::Ui) {
+        ui.heading("SSH keys");
+        ui.label("Private keys live only inside the encrypted vault.");
+        let mut delete: Option<Id> = None;
+        for i in &self.lib.identities {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(self.sel_identity.as_ref() == Some(&i.id), i.name.clone())
+                    .clicked()
+                {
+                    self.sel_identity = Some(i.id.clone());
+                }
+                if ui.small_button("Delete").clicked() {
+                    delete = Some(i.id.clone());
+                }
+            });
+        }
+        if let Some(id) = delete {
+            self.mutate(|l| l.identities.retain(|i| i.id != id));
+            self.sel_identity = None;
+        }
+        if let Some(i) = self
+            .sel_identity
+            .as_ref()
+            .and_then(|id| self.lib.identity(id))
+        {
+            match sshield_core::russh::keys::decode_secret_key(
+                &i.private_key,
+                i.passphrase.as_deref(),
+            )
+            .and_then(|k| k.public_key().to_openssh().map_err(Into::into))
+            {
+                Ok(mut pubkey) => {
+                    ui.label("Public key (add to the server's authorized_keys):");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut pubkey)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if ui.button("Copy public key").clicked() {
+                        ui.ctx().copy_text(pubkey);
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Cannot read key: {e}"));
+                }
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Add a key").strong());
+        ui.add(
+            egui::TextEdit::singleline(&mut self.key_name)
+                .hint_text("name")
+                .desired_width(200.0),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Generate Ed25519").clicked() {
+                let name = if self.key_name.trim().is_empty() {
+                    "new-key".to_string()
+                } else {
+                    self.key_name.trim().to_string()
+                };
+                match ssh::generate_ed25519(&name) {
+                    Ok((pem, _)) => {
+                        let id = new_id();
+                        self.sel_identity = Some(id.clone());
+                        self.mutate(|l| {
+                            l.identities.push(Identity {
+                                id,
+                                name,
+                                private_key: pem,
+                                passphrase: None,
+                            })
+                        });
+                        self.key_name.clear();
+                        self.key_error.clear();
+                    }
+                    Err(e) => self.key_error = e.to_string(),
+                }
+            }
+        });
+        ui.label("…or import (path to a key file, or paste the key text):");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.key_import)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .font(egui::TextStyle::Monospace),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.key_pass)
+                .password(true)
+                .hint_text("passphrase (if the key has one)"),
+        );
+        if ui.button("Import").clicked() {
+            let src = self.key_import.trim().to_string();
+            let text = if src.contains("PRIVATE KEY") || src.starts_with("PuTTY-User-Key-File") {
+                src.clone()
+            } else {
+                std::fs::read_to_string(&src).unwrap_or_default()
+            };
+            let pass = (!self.key_pass.is_empty()).then(|| self.key_pass.clone());
+            match sshield_core::russh::keys::decode_secret_key(&text, pass.as_deref()) {
+                Ok(_) => {
+                    let name = if self.key_name.trim().is_empty() {
+                        "imported-key".to_string()
+                    } else {
+                        self.key_name.trim().to_string()
+                    };
+                    let id = new_id();
+                    self.sel_identity = Some(id.clone());
+                    self.mutate(|l| {
+                        l.identities.push(Identity {
+                            id,
+                            name,
+                            private_key: text,
+                            passphrase: pass,
+                        })
+                    });
+                    self.key_import.clear();
+                    self.key_pass.clear();
+                    self.key_error.clear();
+                }
+                Err(e) => {
+                    self.key_error =
+                        format!("Could not read key: {e} (wrong passphrase, or not a key file?)")
+                }
+            }
+        }
+        if !self.key_error.is_empty() {
+            ui.colored_label(egui::Color32::LIGHT_RED, &self.key_error);
+        }
+    }
+
+    pub(super) fn settings_security(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Master password");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_pw)
+                    .password(true)
+                    .hint_text("new master password (min 8)"),
+            );
+            if ui.button("Change").clicked() {
+                if self.new_pw.chars().count() < 8 {
+                    self.toast("Use at least 8 characters");
+                } else if let Some(v) = &mut self.vault {
+                    match v.change_password(&self.new_pw, &self.lib) {
+                        Ok(_) => {
+                            self.new_pw.clear();
+                            self.toasts
+                                .push(("Master password changed".into(), Instant::now()));
+                        }
+                        Err(e) => self.toasts.push((format!("Failed: {e}"), Instant::now())),
+                    }
+                }
+            }
+        });
+        ui.separator();
+        ui.heading("Sync (no account needed)");
+        ui.label("Point this at a folder that Dropbox / OneDrive / iCloud / Syncthing / a NAS already syncs. sshield writes the encrypted vault there on every change. Open the same file on another machine by copying it into that machine's data directory. The file is useless without your master password.");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.lib.settings.sync_dir)
+                .hint_text("e.g. D:\\Dropbox\\sshield")
+                .desired_width(f32::INFINITY),
+        );
+        ui.small("Mirroring is one-way (this machine → folder); sshield does not merge concurrent edits from two machines.");
+        ui.separator();
+        self.settings_sync_server(ui);
+        ui.separator();
+        ui.label(format!("Vault file: {}", self.vault_path().display()));
+        ui.label(format!("Known hosts: {}", self.known_hosts().display()));
+    }
+
+    pub(super) fn settings_highlights(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Keyword highlighting");
+        ui.label("Words that appear in default-coloured terminal output are recoloured.");
+        let mut remove: Option<usize> = None;
+        let mut changed = false;
+        for (i, (kw, col)) in self.lib.settings.highlights.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::TextEdit::singleline(kw).desired_width(140.0))
+                    .changed();
+                let mut cc = c(*col);
+                if ui.color_edit_button_srgba(&mut cc).changed() {
+                    *col = ((cc.r() as u32) << 16) | ((cc.g() as u32) << 8) | cc.b() as u32;
+                    changed = true;
+                }
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.lib.settings.highlights.remove(i);
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_highlight.0)
+                    .hint_text("keyword")
+                    .desired_width(140.0),
+            );
+            let mut cc = c(self.new_highlight.1);
+            if ui.color_edit_button_srgba(&mut cc).changed() {
+                self.new_highlight.1 =
+                    ((cc.r() as u32) << 16) | ((cc.g() as u32) << 8) | cc.b() as u32;
+            }
+            if ui.button("Add").clicked() && !self.new_highlight.0.is_empty() {
+                let (k, col) = (
+                    std::mem::take(&mut self.new_highlight.0),
+                    self.new_highlight.1,
+                );
+                self.lib.settings.highlights.push((k, col));
+            }
+        });
+        let _ = changed;
+    }
+}
