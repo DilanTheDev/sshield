@@ -362,7 +362,7 @@ impl AgentUi {
             turn: 0,
             installed: None,
             detect_started: false,
-            ctx_screen: true,
+            ctx_screen: false,
             selection: None,
             focus_input: false,
         }
@@ -2179,7 +2179,8 @@ impl App {
         }
     }
 
-    fn agent_send(&mut self, text: String) {
+    /// `attach_screen`: also send the visible terminal screen with this one message.
+    fn agent_send(&mut self, text: String, attach_screen: bool) {
         let text = text.trim().to_string();
         if text.is_empty() || self.agent.running.is_some() {
             return;
@@ -2191,20 +2192,23 @@ impl App {
             _ => None,
         };
         if let Some(sel) = self.agent.selection.take() {
+            let sel = agent::cap_context(&sel, agent::MAX_CONTEXT_CHARS);
             prompt.push_str(&format!(
                 "Selected text from the terminal:\n```\n{sel}\n```\n\n"
             ));
-            note.push("selection");
+            note.push(format!("selection ({} chars)", sel.chars().count()));
         }
-        if self.agent.ctx_screen {
+        if attach_screen || self.agent.ctx_screen {
             if let Some(scr) = self.agent_screen_context() {
+                let scr = agent::cap_context(&scr, agent::MAX_CONTEXT_CHARS);
+                let lines = scr.lines().count();
                 prompt.push_str(&format!(
                     "Current terminal screen{}:\n```\n{scr}\n```\n\n",
                     host.as_deref()
-                        .map(|h| format!(" ({h})"))
+                        .map(|h| format!(" ({})", agent::safe_label(h)))
                         .unwrap_or_default()
                 ));
-                note.push("screen");
+                note.push(format!("terminal screen ({lines} lines)"));
             }
         }
         prompt.push_str(&text);
@@ -2215,7 +2219,11 @@ impl App {
             note: if note.is_empty() {
                 String::new()
             } else {
-                format!("Attached: {}", note.join(" + "))
+                format!(
+                    "Sent to {}: {}",
+                    self.agent.provider.name(),
+                    note.join(" + ")
+                )
             },
         });
         self.agent.turn += 1;
@@ -2252,7 +2260,14 @@ impl App {
             self.toast("Open a connected terminal tab first");
             return;
         }
+        // Never trust model output with a PTY: strip control bytes (ESC sequences, an embedded
+        // bracketed-paste terminator, ^C...) so what runs is exactly the text shown in the block.
+        let code = agent::sanitize_for_terminal(code);
         let code = code.trim_end();
+        if code.is_empty() {
+            self.toast("Nothing to insert");
+            return;
+        }
         let multi = code.contains('\n');
         let mut bytes = vec![];
         if multi && bracketed {
@@ -2288,10 +2303,12 @@ impl App {
         let accent = c(self.lib.settings.accent);
         let mut close = false;
         let mut new_chat = false;
-        let mut send: Option<String> = None;
+        // (text, attach the terminal screen to this message)
+        let mut send: Option<(String, bool)> = None;
         let mut stop = false;
         let mut to_term: Vec<(String, bool)> = vec![];
         let mut switch_to: Option<agent::Provider> = None;
+        let mut recheck = false;
         egui::Panel::right("agent_panel")
             .resizable(true)
             .default_size(400.0)
@@ -2329,6 +2346,9 @@ impl App {
                     Some(None) => {
                         ui.colored_label(c(theme.ansi[1]), format!("`{}` was not found on this PC.", self.agent.provider.bin()));
                         ui.small(self.agent.provider.install_hint());
+                        if ui.small_button("Check again").clicked() {
+                            recheck = true;
+                        }
                     }
                     Some(Some(v)) => {
                         ui.small(format!("{} · uses your own login · tools off (advice only)", v));
@@ -2338,13 +2358,15 @@ impl App {
                 // ---- context + quick actions
                 ui.horizontal_wrapped(|ui| {
                     let in_term = matches!(self.tabs.get(self.active).map(|t| &t.kind), Some(TabKind::Term(_)));
-                    ui.add_enabled(in_term, egui::Checkbox::new(&mut self.agent.ctx_screen, "Include terminal screen"));
+                    ui.add_enabled(in_term, egui::Checkbox::new(&mut self.agent.ctx_screen, "Attach terminal screen to every message"))
+                        .on_hover_text("Off by default: anything visible in the terminal (including secrets) would be sent to the AI provider with each message.");
                     if let Some(sel) = self.agent.selection.clone() {
                         if ui.small_button(format!("Selection ({} chars) ✕", sel.chars().count())).clicked() {
                             self.agent.selection = None;
                         }
                     }
                 });
+                ui.label(RichText::new(format!("Text you attach is sent to {} through its CLI. The buttons below attach the current screen once.", self.agent.provider.name())).small().weak());
                 if usable && self.agent.running.is_none() {
                     ui.horizontal_wrapped(|ui| {
                         for (label, q) in [
@@ -2352,8 +2374,8 @@ impl App {
                             ("What went wrong?", "Something failed in my terminal. What went wrong and how do I fix it?"),
                             ("Next command?", "Based on my terminal, what command should I run next?"),
                         ] {
-                            if ui.small_button(label).clicked() {
-                                send = Some(q.to_string());
+                            if ui.small_button(label).on_hover_text("Sends the visible terminal screen with this question").clicked() {
+                                send = Some((q.to_string(), true));
                             }
                         }
                     });
@@ -2363,7 +2385,14 @@ impl App {
                 egui::Panel::bottom("agent_input_panel").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
                     let id = ui.make_persistent_id("agent_input");
                     let had_focus = ui.memory(|m| m.has_focus(id));
-                    let enter = had_focus && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    // Enter sends; Shift+Enter (and Enter while the agent is still answering) is left
+                    // to the text box so it inserts a new line. The check uses each key event's own
+                    // modifiers: the frame-level modifier state can already say "Shift released".
+                    let busy = self.agent.running.is_some();
+                    let enter = had_focus
+                        && usable
+                        && !busy
+                        && ui.input_mut(|i| take_plain_enter(&mut i.events));
                     let te = ui.add(
                         egui::TextEdit::multiline(&mut self.agent.input)
                             .id(id)
@@ -2375,8 +2404,8 @@ impl App {
                         te.request_focus();
                         self.agent.focus_input = false;
                     }
-                    if enter && usable && self.agent.running.is_none() && !self.agent.input.trim().is_empty() {
-                        send = Some(std::mem::take(&mut self.agent.input));
+                    if enter && !self.agent.input.trim().is_empty() {
+                        send = Some((std::mem::take(&mut self.agent.input), false));
                         te.request_focus();
                     }
                     ui.horizontal(|ui| {
@@ -2386,7 +2415,7 @@ impl App {
                             }
                             ui.spinner();
                         } else if ui.add_enabled(usable && !self.agent.input.trim().is_empty(), egui::Button::new("Send")).clicked() {
-                            send = Some(std::mem::take(&mut self.agent.input));
+                            send = Some((std::mem::take(&mut self.agent.input), false));
                         }
                     });
                 });
@@ -2395,7 +2424,7 @@ impl App {
                         if self.agent.msgs.is_empty() {
                             ui.add_space(12.0);
                             ui.label(RichText::new("Ask anything about what you're doing on the server.").weak());
-                            ui.label(RichText::new("The terminal screen (or text you select and right-click → Ask agent) is shared with the CLI; nothing else is.").weak().small());
+                            ui.label(RichText::new("Nothing from your terminal is shared unless you attach it: use the buttons above, tick the box, or select text and right-click → Ask agent.").weak().small());
                         }
                         let last = self.agent.msgs.len().saturating_sub(1);
                         for (i, m) in self.agent.msgs.iter().enumerate() {
@@ -2411,7 +2440,8 @@ impl App {
                                 ui.colored_label(c(theme.ansi[1]), format!("⚠ {}", m.text));
                             } else {
                                 let streaming = self.agent.running.is_some() && i == last;
-                                for (bi, b) in agent::parse_blocks(&m.text).iter().enumerate() {
+                                let blocks = agent::parse_blocks(&m.text);
+                                for (bi, b) in blocks.iter().enumerate() {
                                     match b {
                                         agent::Block::Text(t) => render_markdown(ui, t, &theme, accent),
                                         agent::Block::Code { lang, code } => {
@@ -2421,7 +2451,7 @@ impl App {
                                                     ui.label(RichText::new(lang).small().weak());
                                                 }
                                                 ui.add(egui::Label::new(RichText::new(code).monospace()).selectable(true));
-                                                if !streaming || bi + 1 < agent::parse_blocks(&m.text).len() {
+                                                if !streaming || bi + 1 < blocks.len() {
                                                     ui.horizontal(|ui| {
                                                         if ui.small_button("Insert").on_hover_text("Type it at the prompt without pressing Enter").clicked() {
                                                             to_term.push((code.clone(), false));
@@ -2452,11 +2482,21 @@ impl App {
             });
         if let Some(p) = switch_to {
             if p != self.agent.provider {
+                // A run from the old provider must not leak into the new one: stop it, and bump
+                // the turn so any events still in flight (its session id, late text) are dropped.
+                if let Some(r) = self.agent.running.take() {
+                    r.stop();
+                }
+                self.agent.turn += 1;
+                self.agent.msgs.clear();
                 self.agent.provider = p;
                 self.agent.session = None;
                 self.agent.detect_started = false;
                 self.agent.installed = None;
             }
+        }
+        if recheck {
+            self.agent.detect_started = false;
         }
         if stop {
             if let Some(r) = &self.agent.running {
@@ -2474,8 +2514,8 @@ impl App {
         for (code, run) in to_term {
             self.agent_to_terminal(&code, run);
         }
-        if let Some(t) = send {
-            self.agent_send(t);
+        if let Some((t, attach_screen)) = send {
+            self.agent_send(t, attach_screen);
         }
         if close {
             self.show_agent = false;
@@ -3921,10 +3961,7 @@ impl App {
         for i in &self.lib.identities {
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(
-                        self.sel_identity.as_ref() == Some(&i.id),
-                        i.name.clone(),
-                    )
+                    .selectable_label(self.sel_identity.as_ref() == Some(&i.id), i.name.clone())
                     .clicked()
                 {
                     self.sel_identity = Some(i.id.clone());
@@ -4221,6 +4258,25 @@ impl App {
         });
         let _ = changed;
     }
+}
+
+/// Remove un-modified Enter key presses from this frame's events and report whether there
+/// was one. Shift/Ctrl/Alt+Enter are left in place for the focused text box.
+fn take_plain_enter(events: &mut Vec<egui::Event>) -> bool {
+    let mut hit = false;
+    events.retain(|e| match e {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            pressed: true,
+            modifiers,
+            ..
+        } if !modifiers.shift && !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
+            hit = true;
+            false
+        }
+        _ => true,
+    });
+    hit
 }
 
 fn mix_dark(t: &Theme) -> egui::Color32 {
@@ -4548,6 +4604,29 @@ mod tests {
         assert_eq!(compose_to_bytes("ls -la", false), b"ls -la\r");
         assert_eq!(compose_to_bytes("c", true), vec![3]);
         assert_eq!(compose_to_bytes("ls", true), b"ls\r");
+    }
+
+    #[test]
+    fn plain_enter_is_taken_but_shift_enter_is_left() {
+        let key = |modifiers: egui::Modifiers| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // Shift+Enter stays for the text box, even though the frame's modifier state is unknown
+        let mut ev = vec![key(egui::Modifiers::SHIFT)];
+        assert!(!take_plain_enter(&mut ev));
+        assert_eq!(ev.len(), 1);
+        // plain Enter is consumed
+        let mut ev = vec![egui::Event::Text("a".into()), key(egui::Modifiers::NONE)];
+        assert!(take_plain_enter(&mut ev));
+        assert_eq!(ev.len(), 1);
+        // both in one frame: only the plain one is taken
+        let mut ev = vec![key(egui::Modifiers::SHIFT), key(egui::Modifiers::NONE)];
+        assert!(take_plain_enter(&mut ev));
+        assert_eq!(ev.len(), 1);
     }
 
     #[test]

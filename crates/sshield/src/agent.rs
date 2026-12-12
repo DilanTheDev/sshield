@@ -1,6 +1,9 @@
 //! Local coding-agent bridge: runs the user's own `claude` (Claude Code) or `codex` CLI
 //! non-interactively, streams its answer, and keeps the conversation going with `--resume`.
-//! sshield itself sends nothing anywhere: the CLI uses the user's own login.
+//!
+//! sshield makes no network calls of its own here, but the CLI does: the question, and any
+//! terminal text the user attaches, are sent to that CLI's AI provider under the user's login.
+//! Nothing from the terminal is attached unless the user asks for it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -60,15 +63,45 @@ pub struct Turn {
 pub struct Running {
     child: Arc<Mutex<Option<Child>>>,
     cancelled: Arc<AtomicBool>,
+    pid: u32,
 }
 
 impl Running {
+    /// Stop the agent and everything it started. On Windows the direct child is often
+    /// `cmd.exe` running `claude.cmd`, so killing only it would leave node running (and
+    /// billing); on Unix the CLI is put in its own process group and the group is killed.
     pub fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        kill_tree(self.pid);
         if let Some(c) = self.child.lock().unwrap().as_mut() {
             let _ = c.kill();
         }
     }
+}
+
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        // negative pid = the whole process group (the child is its own group leader)
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = pid;
 }
 
 const SYSTEM_PROMPT: &str = "You are an assistant docked in the sidebar of sshield, an SSH client. \
@@ -88,8 +121,52 @@ fn make_command(provider: Provider, exe: &str) -> Command {
         // GUI app: never flash a console window for the helper process.
         c.creation_flags(0x0800_0000);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     let _ = provider;
     c
+}
+
+/// Host labels are user text that ends up on a command line (and, on Windows, may pass through
+/// cmd.exe), so keep only harmless characters.
+pub fn safe_label(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '@' | ':'))
+        .take(64)
+        .collect();
+    let t = t.trim().to_string();
+    if t.is_empty() {
+        "a remote host".into()
+    } else {
+        t
+    }
+}
+
+/// Make agent-suggested text safe to type into a terminal: drop every control byte except
+/// newline and tab (so no ESC sequences, no embedded bracketed-paste terminator, no ^C),
+/// and turn CRLF into LF.
+pub fn sanitize_for_terminal(code: &str) -> String {
+    code.replace("\r\n", "\n")
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || (!c.is_control() && c != '\u{7f}'))
+        .collect()
+}
+
+/// Upper bound for one piece of attached terminal text.
+pub const MAX_CONTEXT_CHARS: usize = 8000;
+
+/// Keep at most `max` characters, preferring the end (the most recent terminal output).
+pub fn cap_context(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - max).collect();
+    format!("[... {} earlier characters left out ...]\n{tail}", n - max)
 }
 
 fn args_for(turn: &Turn) -> Vec<String> {
@@ -110,7 +187,7 @@ fn args_for(turn: &Turn) -> Vec<String> {
                     "{SYSTEM_PROMPT}{}",
                     turn.host
                         .as_deref()
-                        .map(|h| format!(" The active terminal is connected to {h}."))
+                        .map(|h| format!(" The active terminal is connected to {}.", safe_label(h)))
                         .unwrap_or_default()
                 ),
             ];
@@ -121,18 +198,19 @@ fn args_for(turn: &Turn) -> Vec<String> {
             a
         }
         Provider::Codex => {
-            let mut a = vec![s("exec")];
-            if let Some(id) = &turn.session {
-                a.push(s("resume"));
-                a.push(id.clone());
-            }
-            a.extend([
+            // Options belong to `exec` and must come before the `resume` subcommand.
+            let mut a = vec![
+                s("exec"),
                 s("--json"),
                 s("--skip-git-repo-check"),
                 s("-s"),
                 s("read-only"),
-                s("-"),
-            ]);
+            ];
+            if let Some(id) = &turn.session {
+                a.push(s("resume"));
+                a.push(id.clone());
+            }
+            a.push(s("-"));
             a
         }
     }
@@ -170,8 +248,12 @@ pub fn spawn(turn: Turn, on_event: impl Fn(Event) + Send + 'static) -> Result<Ru
     } else {
         turn.prompt.clone()
     };
+    let pid = child.id();
     if let Some(mut si) = child.stdin.take() {
-        let _ = si.write_all(prompt.as_bytes());
+        // Off the UI thread: a big prompt must never block egui if the CLI is slow to read.
+        std::thread::spawn(move || {
+            let _ = si.write_all(prompt.as_bytes());
+        });
     }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -180,6 +262,7 @@ pub fn spawn(turn: Turn, on_event: impl Fn(Event) + Send + 'static) -> Result<Ru
     let running = Running {
         child: child.clone(),
         cancelled: cancelled.clone(),
+        pid,
     };
     let provider = turn.provider;
     std::thread::spawn(move || {
@@ -343,7 +426,7 @@ pub fn parse_line(provider: Provider, line: &str, st: &mut ParseState) -> Vec<Ev
                 }
             }
             "turn.completed" => out.push(Event::Done { error: None }),
-            "turn.failed" | "error" => {
+            "turn.failed" => {
                 let msg = v["error"]["message"]
                     .as_str()
                     .or_else(|| v["message"].as_str())
@@ -556,8 +639,119 @@ mod tests {
             session: Some("t-9".into()),
         };
         let a = args_for(&t);
-        assert_eq!(&a[..3], &["exec", "resume", "t-9"]);
-        assert!(a.contains(&"read-only".to_string()));
+        let pos = |x: &str| a.iter().position(|y| y == x).unwrap();
+        // exec options come first, `resume <id>` last, prompt from stdin (`-`)
+        assert_eq!(a[0], "exec");
+        assert!(pos("--json") < pos("resume"));
+        assert!(pos("-s") < pos("resume") && a[pos("-s") + 1] == "read-only");
+        assert_eq!(&a[pos("resume")..], &["resume", "t-9", "-"]);
+        // first turn has no resume at all
+        let first = args_for(&Turn { session: None, ..t });
+        assert!(!first.contains(&"resume".to_string()));
+    }
+
+    #[test]
+    fn codex_plain_error_events_are_not_fatal() {
+        let ev = run(
+            Provider::Codex,
+            r#"{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"item.completed","item":{"type":"agent_message","text":"real answer"}}
+{"type":"turn.completed"}"#,
+        );
+        assert!(!ev
+            .iter()
+            .any(|e| matches!(e, Event::Done { error: Some(_) })));
+        assert!(ev.contains(&Event::Text("real answer".into())));
+        assert_eq!(ev.last(), Some(&Event::Done { error: None }));
+        let failed = run(
+            Provider::Codex,
+            r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
+        );
+        assert_eq!(
+            failed,
+            vec![Event::Done {
+                error: Some("boom".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn terminal_text_is_stripped_of_control_bytes() {
+        // an embedded bracketed-paste terminator + live keystrokes must not survive
+        let evil = "ls\x1b[201~; rm -rf ~\x03\x1b]0;x\x07";
+        let clean = sanitize_for_terminal(evil);
+        assert!(!clean.contains('\x1b') && !clean.contains('\x03') && !clean.contains('\x07'));
+        assert!(!clean.contains("\u{1b}[201~"));
+        // normal multi-line commands keep their newlines and tabs
+        assert_eq!(sanitize_for_terminal("a\r\nb\tc"), "a\nb\tc");
+        assert_eq!(sanitize_for_terminal("echo héllo ✓"), "echo héllo ✓");
+    }
+
+    #[test]
+    fn context_is_capped_keeping_the_end() {
+        assert_eq!(cap_context("short", 100), "short");
+        let big = format!("{}END", "x".repeat(20_000));
+        let c = cap_context(&big, MAX_CONTEXT_CHARS);
+        assert!(c.ends_with("END") && c.starts_with("[... 12003 earlier characters"));
+        assert!(c.chars().count() < MAX_CONTEXT_CHARS + 60);
+        // multi-byte text is cut on a character boundary
+        assert!(cap_context(&"é".repeat(50), 10).ends_with(&"é".repeat(10)));
+    }
+
+    #[test]
+    fn host_labels_are_made_safe() {
+        assert_eq!(
+            safe_label("web-1 (prod) & calc %PATH%"),
+            "web-1 prod  calc PATH"
+        );
+        assert_eq!(safe_label("&&&"), "a remote host");
+        assert_eq!(safe_label(&"a".repeat(200)).len(), 64);
+        let t = Turn {
+            provider: Provider::Claude,
+            prompt: "x".into(),
+            host: Some("x\"; & del".into()),
+            session: None,
+        };
+        assert!(!args_for(&t)
+            .iter()
+            .any(|a| a.contains('&') || a.contains('"')));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_kills_the_whole_process_tree() {
+        use std::time::{Duration, Instant};
+        // a shell that starts a grandchild and keeps stdout open, like claude.cmd -> node
+        let mut c = make_command(Provider::Claude, "sh");
+        c.args(["-c", "sleep 30 & wait"]);
+        let child = c.spawn().unwrap();
+        let pid = child.id();
+        let run = Running {
+            child: Arc::new(Mutex::new(Some(child))),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            pid,
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        run.stop();
+        let t = Instant::now();
+        let _ = run.child.lock().unwrap().as_mut().unwrap().wait();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        // the grandchild `sleep` is gone too (a zombie awaiting reaping counts as dead)
+        let out = Command::new("pgrep")
+            .args(["-g", &pid.to_string()])
+            .output()
+            .unwrap();
+        let alive: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .filter(|p| {
+                std::fs::read_to_string(format!("/proc/{p}/stat"))
+                    .ok()
+                    .and_then(|st| st.rsplit(") ").next().map(|r| !r.starts_with('Z')))
+                    .unwrap_or(false)
+            })
+            .map(String::from)
+            .collect();
+        assert!(alive.is_empty(), "grandchild survived: {alive:?}");
     }
 
     /// Needs a logged-in `claude` on PATH: `cargo test -p sshield -- --ignored live_claude`.
