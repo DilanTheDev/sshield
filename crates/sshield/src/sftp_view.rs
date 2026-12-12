@@ -296,7 +296,10 @@ impl SftpTab {
                     let p = sftp::parent(&self.remote_cwd);
                     self.cd_remote(p);
                 }
-                if ui.add_enabled(can_act, egui::Button::new("Refresh")).clicked() {
+                if ui
+                    .add_enabled(can_act, egui::Button::new("Refresh"))
+                    .clicked()
+                {
                     self.refresh_remote();
                 }
                 let r = ui.add(
@@ -462,10 +465,7 @@ impl SftpTab {
                     self.confirm_delete = false;
                 }
             } else if ui
-                .add_enabled(
-                    can_act && remote_sel.is_some(),
-                    egui::Button::new("Delete"),
-                )
+                .add_enabled(can_act && remote_sel.is_some(), egui::Button::new("Delete"))
                 .clicked()
             {
                 self.confirm_delete = true;

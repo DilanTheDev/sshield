@@ -566,8 +566,10 @@ mod tests {
 
     #[test]
     fn start_commands() {
-        let mut p = VpnPolicy::default();
-        p.config_path = "x.conf".into();
+        let mut p = VpnPolicy {
+            config_path: "x.conf".into(),
+            ..Default::default()
+        };
         let (prog, args) = start_command(&p).unwrap();
         if cfg!(windows) {
             assert!(prog.ends_with("wireguard.exe") && args[0] == "/installtunnelservice");
@@ -585,9 +587,11 @@ mod tests {
     async fn down_tunnel_blocks_connection() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
-        let mut p = VpnPolicy::default();
-        p.kind = VpnKind::Existing;
-        p.interface = "definitely-not-an-iface0".into();
+        let p = VpnPolicy {
+            kind: VpnKind::Existing,
+            interface: "definitely-not-an-iface0".into(),
+            ..Default::default()
+        };
         let r = connect_via(&VpnManager::new(), &p, "127.0.0.1", port).await;
         assert!(matches!(r, Err(VpnError::InterfaceDown(_))), "{r:?}");
     }
@@ -610,9 +614,11 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let acc = tokio::spawn(async move { l.accept().await.unwrap().1 });
-        let mut p = VpnPolicy::default();
-        p.kind = VpnKind::Existing;
-        p.interface = lo_binding().iface;
+        let p = VpnPolicy {
+            kind: VpnKind::Existing,
+            interface: lo_binding().iface,
+            ..Default::default()
+        };
         let s = connect_via(&VpnManager::new(), &p, "127.0.0.1", port)
             .await
             .expect("pinned connect");

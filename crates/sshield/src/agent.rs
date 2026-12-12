@@ -772,20 +772,17 @@ mod tests {
                     let _ = tx.send(e);
                 })
                 .expect("claude should start");
-                let (mut text, mut sess, mut err) = (String::new(), None, None);
-                loop {
+                let (mut text, mut sess) = (String::new(), None);
+                let err = loop {
                     match rx
                         .recv_timeout(std::time::Duration::from_secs(120))
                         .expect("timed out")
                     {
                         Event::Text(t) => text.push_str(&t),
                         Event::Session(s) => sess = Some(s),
-                        Event::Done { error } => {
-                            err = error;
-                            break;
-                        }
+                        Event::Done { error } => break error,
                     }
-                }
+                };
                 (text, sess, err)
             };
         let (a, sess, err) = ask(

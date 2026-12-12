@@ -68,7 +68,7 @@ enum UiMsg {
         tab: u64,
         res: Result<Box<SessionReady>, String>,
     },
-    Unlocked(Result<(Vault, Library), String>),
+    Unlocked(Result<Box<(Vault, Library)>, String>),
     Toast(String),
     /// Result of an update check; `manual` checks report "up to date".
     Update(Result<Option<crate::update::Release>, String>, bool),
@@ -273,7 +273,7 @@ impl HostEditor {
             2 if !self.identity.is_empty() => Auth::Identity {
                 id: self.identity.clone(),
             },
-            2 => return Err("Pick a key (create one in Settings → Keys)".into()),
+            2 => return Err("Pick a key (create one under Keychain)".into()),
             3 if !self.keyfile.trim().is_empty() => Auth::KeyFile {
                 path: self.keyfile.trim().into(),
                 passphrase: (!self.keypass.is_empty()).then(|| self.keypass.clone()),
@@ -311,7 +311,6 @@ impl HostEditor {
 enum SettingsTab {
     General,
     Vpn,
-    Keys,
     Security,
     Highlights,
     About,
@@ -768,7 +767,7 @@ impl App {
                 cfg.save(&dir).map_err(|e| e.to_string())?;
                 Ok((v, lib))
             })();
-            let _ = tx.send(UiMsg::Unlocked(r));
+            let _ = tx.send(UiMsg::Unlocked(r.map(Box::new)));
             ctx.request_repaint();
         });
     }
@@ -880,7 +879,7 @@ impl App {
             } else {
                 Vault::unlock(&path, &pw).map_err(|e| e.to_string())
             };
-            let _ = tx.send(UiMsg::Unlocked(r));
+            let _ = tx.send(UiMsg::Unlocked(r.map(Box::new)));
             ctx.request_repaint();
         });
     }
@@ -1096,7 +1095,8 @@ impl App {
                 UiMsg::Unlocked(r) => {
                     self.unlocking = false;
                     match r {
-                        Ok((v, lib)) => {
+                        Ok(unlocked) => {
+                            let (v, lib) = *unlocked;
                             self.vault = Some(v);
                             self.lib = lib;
                             if self.lib.settings.check_updates {
@@ -1262,10 +1262,8 @@ impl App {
                         share::Event::Frame(ShareFrame::End, _) => {
                             st.closed = Some("The host ended the session.".into())
                         }
-                        share::Event::Closed(r) => {
-                            if st.closed.is_none() {
-                                st.closed = Some(r);
-                            }
+                        share::Event::Closed(r) if st.closed.is_none() => {
+                            st.closed = Some(r);
                         }
                         _ => {}
                     }
@@ -2841,51 +2839,23 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(8, 12)),
             )
             .show(ui, |ui| {
-                ui.label(RichText::new("sshield").strong().size(16.0));
-                ui.add_space(10.0);
+                ui.label(RichText::new("LIBRARY").small().weak());
+                ui.add_space(4.0);
+                let counts = [
+                    self.lib.hosts.len(),
+                    self.lib.identities.len(),
+                    self.lib.history.len(),
+                    self.lib.hosts.iter().map(|h| h.forwards.len()).sum(),
+                ];
                 let items = [
                     ("Hosts", HomeView::Hosts),
                     ("Keychain", HomeView::Keychain),
                     ("History", HomeView::History),
                     ("Tunnels", HomeView::Tunnels),
                 ];
-                for (label, view) in items {
-                    let sel = self.home_view == view;
-                    let r = ui.add_sized(
-                        [ui.available_width(), 30.0],
-                        egui::Button::new(RichText::new(label).size(14.0))
-                            .selected(sel)
-                            .fill(if sel {
-                                c(self.theme.selection).gamma_multiply(0.7)
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            }),
-                    );
-                    if r.clicked() {
+                for ((label, view), count) in items.into_iter().zip(counts) {
+                    if nav_item(ui, &self.theme, label, count, self.home_view == view) {
                         self.home_view = view;
-                    }
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                for (label, which) in [
-                    ("{ }  Snippets", 0),
-                    ("Schedules", 1),
-                    ("Agent", 2),
-                    ("Settings", 3),
-                ] {
-                    let r = ui.add_sized(
-                        [ui.available_width(), 30.0],
-                        egui::Button::new(RichText::new(label).size(14.0))
-                            .fill(egui::Color32::TRANSPARENT),
-                    );
-                    if r.clicked() {
-                        match which {
-                            0 => self.show_snippets = !self.show_snippets,
-                            1 => self.show_schedules = !self.show_schedules,
-                            2 => self.show_agent = !self.show_agent,
-                            _ => self.show_settings = !self.show_settings,
-                        }
                     }
                 }
             });
@@ -3137,18 +3107,19 @@ impl App {
                 groups.dedup();
                 let favs: Vec<&Host> = hosts.iter().filter(|h| h.favorite).collect();
                 if !favs.is_empty() {
-                    ui.label(RichText::new("★ Favorites").strong());
+                    section_title(ui, "Favorites");
                     host_grid(ui, &favs, &self.theme, &mut actions, "fav");
                     ui.add_space(10.0);
                 }
                 let mut recents: Vec<&Host> = hosts
                     .iter()
-                    .filter(|h| h.last_connected.is_some())
+                    // favourites are already shown above
+                    .filter(|h| h.last_connected.is_some() && !h.favorite)
                     .collect();
                 recents.sort_by_key(|h| std::cmp::Reverse(h.last_connected));
                 recents.truncate(4);
                 if !recents.is_empty() && q.is_empty() {
-                    ui.label(RichText::new("Recent").strong());
+                    section_title(ui, "Recent");
                     host_grid(ui, &recents, &self.theme, &mut actions, "recent");
                     ui.add_space(10.0);
                 }
@@ -3762,7 +3733,6 @@ impl App {
                 for (t, n) in [
                     (SettingsTab::General, "General"),
                     (SettingsTab::Vpn, "VPN"),
-                    (SettingsTab::Keys, "Keys"),
                     (SettingsTab::Security, "Security & Sync"),
                     (SettingsTab::Highlights, "Highlights"),
                     (SettingsTab::About, "About"),
@@ -3774,7 +3744,6 @@ impl App {
             egui::ScrollArea::vertical().show(ui, |ui| match self.settings_tab {
                 SettingsTab::General => self.settings_general(ui),
                 SettingsTab::Vpn => self.settings_vpn(ui),
-                SettingsTab::Keys => self.settings_keys(ui),
                 SettingsTab::Security => self.settings_security(ui),
                 SettingsTab::Highlights => self.settings_highlights(ui),
                 SettingsTab::About => {
@@ -3841,6 +3810,8 @@ impl App {
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut st.copy_on_select, "Copy on select");
+                ui.end_row();
+                ui.label("");
                 ui.checkbox(
                     &mut st.wheel_sends_arrows,
                     "Mouse wheel sends arrow keys in full-screen apps (tmux, less, vim)",
@@ -4279,6 +4250,50 @@ fn take_plain_enter(events: &mut Vec<egui::Event>) -> bool {
     hit
 }
 
+/// One row of the left navigation: flat, left-aligned, with a count on the right.
+fn nav_item(ui: &mut egui::Ui, theme: &Theme, label: &str, count: usize, selected: bool) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    let bg = if selected {
+        c(theme.selection).gamma_multiply(0.75)
+    } else if resp.hovered() {
+        c(theme.selection).gamma_multiply(0.3)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 6.0, bg);
+    let fg = if selected {
+        c(theme.fg)
+    } else {
+        c(theme.fg).gamma_multiply(0.75)
+    };
+    p.text(
+        rect.left_center() + egui::vec2(10.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        fg,
+    );
+    if count > 0 {
+        p.text(
+            rect.right_center() - egui::vec2(10.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::proportional(12.0),
+            c(theme.fg).gamma_multiply(0.45),
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Small-caps style heading used above groups of cards.
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text.to_uppercase()).small().strong().weak());
+    ui.add_space(2.0);
+}
+
 fn mix_dark(t: &Theme) -> egui::Color32 {
     let b = c(t.bg);
     let k = if t.dark { 0.0 } else { 255.0 };
@@ -4494,19 +4509,24 @@ fn host_grid(
                             if ui.button("SFTP").clicked() {
                                 actions.push(Action::Sftp(h.id.clone()));
                             }
-                            if ui.button("Edit").clicked() {
-                                actions.push(Action::Edit(h.id.clone()));
-                            }
-                            if ui
-                                .button("Copy")
-                                .on_hover_text("Duplicate this host")
-                                .clicked()
-                            {
-                                actions.push(Action::Duplicate(h.id.clone()));
-                            }
-                            if ui.button("Delete").clicked() {
-                                actions.push(Action::Delete(h.id.clone()));
-                            }
+                            ui.menu_button("More", |ui| {
+                                if ui.button("Edit").clicked() {
+                                    actions.push(Action::Edit(h.id.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Duplicate").clicked() {
+                                    actions.push(Action::Duplicate(h.id.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui
+                                    .button(RichText::new("Delete").color(c(theme.ansi[1])))
+                                    .clicked()
+                                {
+                                    actions.push(Action::Delete(h.id.clone()));
+                                    ui.close();
+                                }
+                            });
                         });
                     });
                 });
