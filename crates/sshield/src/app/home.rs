@@ -98,17 +98,17 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add(egui::Label::new(RichText::new(cmd).monospace()).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Delete").clicked() {
+                            if ui.button("Delete").clicked() {
                                 delete = Some(*i);
                             }
                             if ui
-                                .small_button("{ } Save")
+                                .button("{ } Save")
                                 .on_hover_text("Save as snippet")
                                 .clicked()
                             {
                                 save = Some(cmd.clone());
                             }
-                            if ui.small_button("Copy").clicked() {
+                            if ui.button("Copy").clicked() {
                                 ui.ctx().copy_text(cmd.clone());
                             }
                         });
@@ -162,15 +162,27 @@ impl App {
                 }
             }
         }
-        ui.label(RichText::new(format!("● Live now ({})", live.len())).strong());
+        ui::section(ui, &p, &format!("Live now  ·  {}", live.len()));
         if live.is_empty() {
-            ui.small("No active tunnels. Connect to a host with forwards to start them.");
+            ui.label(
+                RichText::new(
+                    "No active tunnels. Connect to a host that has forwards to start them.",
+                )
+                .color(p.muted),
+            );
+        } else {
+            ui::card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width().min(760.0));
+                for l in &live {
+                    ui.horizontal(|ui| {
+                        ui::dot(ui, p.success);
+                        ui.label(RichText::new(l).monospace());
+                    });
+                }
+            });
         }
-        for l in &live {
-            ui.label(RichText::new(l).monospace());
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("Saved on hosts").strong());
+        ui.add_space(10.0);
+        ui::section(ui, &p, "Saved on hosts");
         let mut connect: Option<Host> = None;
         let mut any = false;
         egui::ScrollArea::vertical()
@@ -178,27 +190,43 @@ impl App {
             .show(ui, |ui| {
                 for h in self.lib.hosts.iter().filter(|h| !h.forwards.is_empty()) {
                     any = true;
-                    ui.group(|ui| {
+                    ui::card(&p).show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(760.0));
                         ui.horizontal(|ui| {
-                            ui.strong(&h.label);
-                            ui.label(
-                                RichText::new(format!("{}@{}", h.username, h.hostname)).weak(),
-                            );
+                            ui::avatar(ui, &h.label, 32.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(RichText::new(&h.label).strong());
+                                for f in &h.forwards {
+                                    ui.label(
+                                        RichText::new(describe_forward(f, f.bind_port))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(p.muted),
+                                    );
+                                }
+                            });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Connect & start").clicked() {
+                                if ui
+                                    .add(ui::primary(&p, "Connect"))
+                                    .on_hover_text("Connect and start these tunnels")
+                                    .clicked()
+                                {
                                     connect = Some(h.clone());
                                 }
                             });
                         });
-                        for f in &h.forwards {
-                            ui.label(RichText::new(describe_forward(f, f.bind_port)).monospace());
-                        }
                     });
                 }
+                if !any {
+                    ui.label(
+                        RichText::new(
+                            "No host has port forwards yet. Add one in a host's Edit window.",
+                        )
+                        .color(p.muted),
+                    );
+                }
             });
-        if !any {
-            ui.small("No host has port forwards yet.");
-        }
         if let Some(h) = connect {
             self.open_host(h);
         }
@@ -332,28 +360,17 @@ impl App {
                 let mut groups: Vec<String> = hosts.iter().map(|h| h.group.clone()).collect();
                 groups.sort();
                 groups.dedup();
-                let favs: Vec<&Host> = hosts.iter().filter(|h| h.favorite).collect();
-                if !favs.is_empty() {
-                    ui::section(ui, &p, "Favorites");
-                    host_grid(ui, &favs, &p, &mut actions, "fav");
-                    ui.add_space(12.0);
-                }
-                let mut recents: Vec<&Host> = hosts
-                    .iter()
-                    // favourites are already shown above
-                    .filter(|h| h.last_connected.is_some() && !h.favorite)
-                    .collect();
-                recents.sort_by_key(|h| std::cmp::Reverse(h.last_connected));
-                recents.truncate(4);
-                if !recents.is_empty() && q.is_empty() {
-                    ui::section(ui, &p, "Recent");
-                    host_grid(ui, &recents, &p, &mut actions, "recent");
-                    ui.add_space(12.0);
-                }
                 for g in groups {
-                    let list: Vec<&Host> = hosts.iter().filter(|h| h.group == g).collect();
+                    let mut list: Vec<&Host> = hosts.iter().filter(|h| h.group == g).collect();
+                    // favourites first, then most recently used, then by name
+                    list.sort_by(|a, b| {
+                        b.favorite
+                            .cmp(&a.favorite)
+                            .then(b.last_connected.cmp(&a.last_connected))
+                            .then(a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                    });
                     let title = if g.is_empty() {
-                        "All hosts".to_string()
+                        "Ungrouped".to_string()
                     } else {
                         g.clone()
                     };
@@ -400,6 +417,7 @@ impl App {
     // ---------------------------------------------------------- dialogs
 
     pub(super) fn host_editor_window(&mut self, ctx: &egui::Context) {
+        let pal = self.pal();
         let Some(ed) = &mut self.editor else { return };
         let mut save = false;
         let mut cancel = false;
@@ -417,251 +435,256 @@ impl App {
             .map(|i| (i.id.clone(), i.name.clone()))
             .collect();
         let themes = theme::themes();
-        egui::Window::new(if ed.is_new {
-            "Unknown host key"
-        } else {
-            "Edit host"
-        })
-        .collapsible(false)
-        .default_width(520.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(560.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("host_form")
-                        .num_columns(2)
-                        .spacing([10.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("Label");
-                            ui.text_edit_singleline(&mut ed.host.label);
-                            ui.end_row();
-                            ui.label("Hostname / IP");
-                            ui.text_edit_singleline(&mut ed.host.hostname);
-                            ui.end_row();
-                            ui.label("Port");
-                            ui.add(egui::DragValue::new(&mut ed.host.port).range(1..=65535));
-                            ui.end_row();
-                            ui.label("Username");
-                            ui.text_edit_singleline(&mut ed.host.username);
-                            ui.end_row();
-                            ui.label("Authentication");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut ed.auth_kind, 0, "Ask");
-                                ui.selectable_value(&mut ed.auth_kind, 1, "Password");
-                                ui.selectable_value(&mut ed.auth_kind, 2, "Saved key");
-                                ui.selectable_value(&mut ed.auth_kind, 3, "Key file");
-                            });
-                            ui.end_row();
-                            match ed.auth_kind {
-                                1 => {
-                                    ui.label("Password");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut ed.password).password(true),
-                                    );
-                                    ui.end_row();
-                                }
-                                2 => {
-                                    ui.label("Key");
-                                    egui::ComboBox::from_id_salt("ident")
-                                        .selected_text(
-                                            identities
-                                                .iter()
-                                                .find(|i| i.0 == ed.identity)
-                                                .map(|i| i.1.clone())
-                                                .unwrap_or_else(|| "choose…".into()),
-                                        )
-                                        .show_ui(ui, |ui| {
-                                            for (id, name) in &identities {
-                                                ui.selectable_value(
-                                                    &mut ed.identity,
-                                                    id.clone(),
-                                                    name,
-                                                );
-                                            }
-                                        });
-                                    ui.end_row();
-                                }
-                                3 => {
-                                    ui.label("Key file");
-                                    ui.text_edit_singleline(&mut ed.keyfile);
-                                    ui.end_row();
-                                    ui.label("Passphrase");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut ed.keypass).password(true),
-                                    );
-                                    ui.end_row();
-                                }
-                                _ => {}
-                            }
-                            ui.label("Group");
-                            ui.text_edit_singleline(&mut ed.host.group);
-                            ui.end_row();
-                            ui.label("Tags");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut ed.tags)
-                                    .hint_text("prod, db, eu-west"),
-                            );
-                            ui.end_row();
-                            ui.label("Jump host");
-                            egui::ComboBox::from_id_salt("jump")
-                                .selected_text(
-                                    hosts_for_jump
-                                        .iter()
-                                        .find(|h| Some(&h.0) == ed.host.jump.as_ref())
-                                        .map(|h| h.1.clone())
-                                        .unwrap_or_else(|| "none".into()),
-                                )
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut ed.host.jump, None, "none");
-                                    for (id, name) in &hosts_for_jump {
-                                        ui.selectable_value(
-                                            &mut ed.host.jump,
-                                            Some(id.clone()),
-                                            name,
+        egui::Window::new(if ed.is_new { "New host" } else { "Edit host" })
+            .collapsible(false)
+            .default_width(520.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(560.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("host_form")
+                            .num_columns(2)
+                            .spacing([10.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Label");
+                                ui.text_edit_singleline(&mut ed.host.label);
+                                ui.end_row();
+                                ui.label("Hostname / IP");
+                                ui.text_edit_singleline(&mut ed.host.hostname);
+                                ui.end_row();
+                                ui.label("Port");
+                                ui.add(egui::DragValue::new(&mut ed.host.port).range(1..=65535));
+                                ui.end_row();
+                                ui.label("Username");
+                                ui.text_edit_singleline(&mut ed.host.username);
+                                ui.end_row();
+                                ui.label("Authentication");
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut ed.auth_kind, 0, "Ask");
+                                    ui.selectable_value(&mut ed.auth_kind, 1, "Password");
+                                    ui.selectable_value(&mut ed.auth_kind, 2, "Saved key");
+                                    ui.selectable_value(&mut ed.auth_kind, 3, "Key file");
+                                });
+                                ui.end_row();
+                                match ed.auth_kind {
+                                    1 => {
+                                        ui.label("Password");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ed.password)
+                                                .password(true),
                                         );
+                                        ui.end_row();
                                     }
-                                });
-                            ui.end_row();
-                            ui.label("VPN");
-                            egui::ComboBox::from_id_salt("vpn")
-                                .selected_text(
-                                    [
-                                        "Follow global setting",
-                                        "Always require VPN",
-                                        "Never use VPN",
-                                    ][ed.vpn_choice.min(2)],
-                                )
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut ed.vpn_choice,
-                                        0,
-                                        "Follow global setting",
-                                    );
-                                    ui.selectable_value(
-                                        &mut ed.vpn_choice,
-                                        1,
-                                        "Always require VPN",
-                                    );
-                                    ui.selectable_value(&mut ed.vpn_choice, 2, "Never use VPN");
-                                });
-                            ui.end_row();
-                            ui.label("Terminal theme");
-                            egui::ComboBox::from_id_salt("hth")
-                                .selected_text(if ed.theme.is_empty() {
-                                    "global default"
-                                } else {
-                                    ed.theme.as_str()
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut ed.theme,
-                                        String::new(),
-                                        "global default",
-                                    );
-                                    for t in &themes {
+                                    2 => {
+                                        ui.label("Key");
+                                        egui::ComboBox::from_id_salt("ident")
+                                            .selected_text(
+                                                identities
+                                                    .iter()
+                                                    .find(|i| i.0 == ed.identity)
+                                                    .map(|i| i.1.clone())
+                                                    .unwrap_or_else(|| "choose…".into()),
+                                            )
+                                            .show_ui(ui, |ui| {
+                                                for (id, name) in &identities {
+                                                    ui.selectable_value(
+                                                        &mut ed.identity,
+                                                        id.clone(),
+                                                        name,
+                                                    );
+                                                }
+                                            });
+                                        ui.end_row();
+                                    }
+                                    3 => {
+                                        ui.label("Key file");
+                                        ui.text_edit_singleline(&mut ed.keyfile);
+                                        ui.end_row();
+                                        ui.label("Passphrase");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ed.keypass)
+                                                .password(true),
+                                        );
+                                        ui.end_row();
+                                    }
+                                    _ => {}
+                                }
+                                ui.label("Group");
+                                ui.text_edit_singleline(&mut ed.host.group);
+                                ui.end_row();
+                                ui.label("Tags");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ed.tags)
+                                        .hint_text("prod, db, eu-west"),
+                                );
+                                ui.end_row();
+                                ui.label("Jump host");
+                                egui::ComboBox::from_id_salt("jump")
+                                    .selected_text(
+                                        hosts_for_jump
+                                            .iter()
+                                            .find(|h| Some(&h.0) == ed.host.jump.as_ref())
+                                            .map(|h| h.1.clone())
+                                            .unwrap_or_else(|| "none".into()),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut ed.host.jump, None, "none");
+                                        for (id, name) in &hosts_for_jump {
+                                            ui.selectable_value(
+                                                &mut ed.host.jump,
+                                                Some(id.clone()),
+                                                name,
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                                ui.label("VPN");
+                                egui::ComboBox::from_id_salt("vpn")
+                                    .selected_text(
+                                        [
+                                            "Follow global setting",
+                                            "Always require VPN",
+                                            "Never use VPN",
+                                        ][ed.vpn_choice.min(2)],
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut ed.vpn_choice,
+                                            0,
+                                            "Follow global setting",
+                                        );
+                                        ui.selectable_value(
+                                            &mut ed.vpn_choice,
+                                            1,
+                                            "Always require VPN",
+                                        );
+                                        ui.selectable_value(&mut ed.vpn_choice, 2, "Never use VPN");
+                                    });
+                                ui.end_row();
+                                ui.label("Terminal theme");
+                                egui::ComboBox::from_id_salt("hth")
+                                    .selected_text(if ed.theme.is_empty() {
+                                        "global default"
+                                    } else {
+                                        ed.theme.as_str()
+                                    })
+                                    .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut ed.theme,
-                                            t.name.to_string(),
-                                            t.name,
+                                            String::new(),
+                                            "global default",
                                         );
-                                    }
-                                });
-                            ui.end_row();
-                            ui.label("Keep-alive (s)");
-                            ui.add(
-                                egui::DragValue::new(&mut ed.host.keepalive_secs).range(0..=600),
-                            );
-                            ui.end_row();
-                            ui.label("Run after login");
-                            ui.add(
-                                egui::TextEdit::multiline(&mut ed.startup)
-                                    .desired_rows(2)
-                                    .hint_text("one command per line"),
-                            );
-                            ui.end_row();
-                            ui.label("Environment");
-                            ui.add(
-                                egui::TextEdit::multiline(&mut ed.env)
-                                    .desired_rows(2)
-                                    .hint_text("KEY=value (server must allow AcceptEnv)"),
-                            );
-                            ui.end_row();
-                            ui.label("Notes");
-                            ui.add(egui::TextEdit::multiline(&mut ed.host.notes).desired_rows(2));
-                            ui.end_row();
-                        });
-                    ui.separator();
-                    ui.label(RichText::new("Port forwarding").strong());
-                    let mut remove: Option<usize> = None;
-                    for (i, f) in ed.host.forwards.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt(("fk", i))
-                                .width(90.0)
-                                .selected_text(match f.kind {
-                                    ForwardKind::Local => "Local -L",
-                                    ForwardKind::Remote => "Remote -R",
-                                    ForwardKind::Dynamic => "SOCKS -D",
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut f.kind,
-                                        ForwardKind::Local,
-                                        "Local -L",
-                                    );
-                                    ui.selectable_value(
-                                        &mut f.kind,
-                                        ForwardKind::Remote,
-                                        "Remote -R",
-                                    );
-                                    ui.selectable_value(
-                                        &mut f.kind,
-                                        ForwardKind::Dynamic,
-                                        "SOCKS -D",
-                                    );
-                                });
-                            ui.add(
-                                egui::TextEdit::singleline(&mut f.bind_host).desired_width(80.0),
-                            );
-                            ui.add(egui::DragValue::new(&mut f.bind_port));
-                            if f.kind != ForwardKind::Dynamic {
-                                ui.label("→");
+                                        for t in &themes {
+                                            ui.selectable_value(
+                                                &mut ed.theme,
+                                                t.name.to_string(),
+                                                t.name,
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                                ui.label("Keep-alive (s)");
                                 ui.add(
-                                    egui::TextEdit::singleline(&mut f.dest_host)
-                                        .desired_width(110.0),
+                                    egui::DragValue::new(&mut ed.host.keepalive_secs)
+                                        .range(0..=600),
                                 );
-                                ui.add(egui::DragValue::new(&mut f.dest_port));
-                            }
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(i);
-                            }
-                        });
+                                ui.end_row();
+                                ui.label("Run after login");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut ed.startup)
+                                        .desired_rows(2)
+                                        .hint_text("one command per line"),
+                                );
+                                ui.end_row();
+                                ui.label("Environment");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut ed.env)
+                                        .desired_rows(2)
+                                        .hint_text("KEY=value (server must allow AcceptEnv)"),
+                                );
+                                ui.end_row();
+                                ui.label("Notes");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut ed.host.notes).desired_rows(2),
+                                );
+                                ui.end_row();
+                            });
+                        ui.separator();
+                        ui.label(RichText::new("Port forwarding").strong());
+                        let mut remove: Option<usize> = None;
+                        for (i, f) in ed.host.forwards.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt(("fk", i))
+                                    .width(90.0)
+                                    .selected_text(match f.kind {
+                                        ForwardKind::Local => "Local -L",
+                                        ForwardKind::Remote => "Remote -R",
+                                        ForwardKind::Dynamic => "SOCKS -D",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut f.kind,
+                                            ForwardKind::Local,
+                                            "Local -L",
+                                        );
+                                        ui.selectable_value(
+                                            &mut f.kind,
+                                            ForwardKind::Remote,
+                                            "Remote -R",
+                                        );
+                                        ui.selectable_value(
+                                            &mut f.kind,
+                                            ForwardKind::Dynamic,
+                                            "SOCKS -D",
+                                        );
+                                    });
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.bind_host)
+                                        .desired_width(80.0),
+                                );
+                                ui.add(egui::DragValue::new(&mut f.bind_port));
+                                if f.kind != ForwardKind::Dynamic {
+                                    ui.label("→");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut f.dest_host)
+                                            .desired_width(110.0),
+                                    );
+                                    ui.add(egui::DragValue::new(&mut f.dest_port));
+                                }
+                                if ui.button("✕").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            ed.host.forwards.remove(i);
+                        }
+                        if ui.button("Add forward").clicked() {
+                            ed.host.forwards.push(PortForward {
+                                kind: ForwardKind::Local,
+                                bind_host: "127.0.0.1".into(),
+                                bind_port: 8080,
+                                dest_host: "localhost".into(),
+                                dest_port: 80,
+                            });
+                        }
+                    });
+                if !ed.error.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, &ed.error);
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(ui::primary(&pal, "Save")).clicked() {
+                        save = true;
                     }
-                    if let Some(i) = remove {
-                        ed.host.forwards.remove(i);
-                    }
-                    if ui.button("Add forward").clicked() {
-                        ed.host.forwards.push(PortForward {
-                            kind: ForwardKind::Local,
-                            bind_host: "127.0.0.1".into(),
-                            bind_port: 8080,
-                            dest_host: "localhost".into(),
-                            dest_port: 80,
-                        });
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
                     }
                 });
-            if !ed.error.is_empty() {
-                ui.colored_label(egui::Color32::LIGHT_RED, &ed.error);
-            }
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Save").strong()).clicked() {
-                    save = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
             });
-        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
         if save {
             let ed = self.editor.as_mut().unwrap();
             match ed.build() {
@@ -795,10 +818,10 @@ pub(super) fn host_grid(
                         });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if ui.add(ui::primary(p, "Connect").small()).clicked() {
+                            if ui.add(ui::primary(p, "Connect")).clicked() {
                                 actions.push(Action::Connect(h.id.clone()));
                             }
-                            if ui.add(egui::Button::new("SFTP").small()).clicked() {
+                            if ui.button("SFTP").clicked() {
                                 actions.push(Action::Sftp(h.id.clone()));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -824,9 +847,6 @@ pub(super) fn host_grid(
                 });
                 let over = r.response.contains_pointer();
                 ui.ctx().data_mut(|d| d.insert_temp(id, over));
-                if r.response.interact(egui::Sense::click()).double_clicked() {
-                    actions.push(Action::Connect(h.id.clone()));
-                }
                 if (i + 1) % cols == 0 {
                     ui.end_row();
                 }

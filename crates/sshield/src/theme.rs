@@ -327,11 +327,6 @@ pub fn xterm(idx: u8, t: &Theme) -> Color32 {
     }
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
-}
-
 /// Style the whole app from the terminal theme (see `ui` for the design system).
 pub fn apply_visuals(ctx: &egui::Context, t: &Theme, accent: u32, scale: f32) {
     crate::ui::apply(ctx, t, accent, scale);

@@ -61,7 +61,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if ui
-                                    .small_button("SFTP")
+                                    .button("SFTP")
                                     .on_hover_text("Open file browser on this connection")
                                     .clicked()
                                 {
@@ -71,10 +71,10 @@ impl App {
                                 if let Some(sh) = &tt.share {
                                 ui.colored_label(c(theme.ansi[1]), format!("● SHARING · {} viewer(s){}{}", sh.guests, if sh.allow_input { " · input ON" } else { "" }, if sh.rejected > 0 { format!(" · ⚠ {} replayed frame(s) blocked", sh.rejected) } else { String::new() }));
                             }
-                            if ui.small_button(if tt.share.is_some() { "Sharing…" } else { "Share" }).on_hover_text("Let another sshield user watch (and, if you allow, type in) this terminal").clicked() {
+                            if ui.button(if tt.share.is_some() { "Sharing…" } else { "Share" }).on_hover_text("Let another sshield user watch (and, if you allow, type in) this terminal").clicked() {
                                 share_dialog = true;
                             }
-                            if ui.small_button("Clear").clicked() {
+                            if ui.button("Clear").clicked() {
                                     tt.term.feed(b"\x1b[2J\x1b[3J\x1b[H");
                                 }
                                 for (i, f) in tt.forwards.iter().enumerate() {
@@ -92,7 +92,7 @@ impl App {
                                     let n =
                                         f.connections.load(std::sync::atomic::Ordering::Relaxed);
                                     if ui
-                                        .small_button(format!("{label} ({n}) ✕"))
+                                        .button(format!("{label} ({n}) ✕"))
                                         .on_hover_text("Click to stop this forward")
                                         .clicked()
                                     {
@@ -263,7 +263,7 @@ impl App {
                     ),
                     _ => None,
                 });
-            egui::Window::new("Share this terminal").open(&mut open).default_width(480.0).show(ctx, |ui| {
+            egui::Window::new("Share this terminal").open(&mut open).collapsible(false).default_width(480.0).show(ctx, |ui| {
                 match &info {
                     Some(Some((link, guests, allow_input))) => {
                         ui.label("Send this link to the other person (they paste it under Join). Anyone who has it can watch, so share it privately.");
@@ -340,6 +340,7 @@ impl App {
         if self.show_join {
             let mut open = true;
             egui::Window::new("Join a shared terminal")
+                .collapsible(false)
                 .open(&mut open)
                 .default_width(480.0)
                 .show(ctx, |ui| {

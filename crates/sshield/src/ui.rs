@@ -109,12 +109,13 @@ pub fn apply(ctx: &egui::Context, t: &Theme, accent: u32, scale: f32) {
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = r;
     w.inactive.weak_bg_fill = p.surface;
-    w.inactive.bg_fill = p.surface;
+    // rails of sliders and the boxes of checkboxes: must stand out from cards
+    w.inactive.bg_fill = mix(p.bg, p.text, 0.20);
     w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.hovered.corner_radius = r;
     w.hovered.weak_bg_fill = p.raised;
-    w.hovered.bg_fill = p.raised;
+    w.hovered.bg_fill = mix(p.bg, p.text, 0.28);
     w.hovered.bg_stroke = Stroke::new(1.0, mix(p.border, p.text, 0.25));
     w.hovered.fg_stroke = Stroke::new(1.0, p.text);
     w.hovered.expansion = 0.0;
@@ -155,13 +156,6 @@ pub fn primary(p: &Palette, text: &str) -> egui::Button<'static> {
         .fill(p.accent)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(RADIUS))
-}
-
-/// Borderless button for secondary actions inside rows and cards.
-pub fn ghost(p: &Palette, text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_owned()).color(p.muted))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
 }
 
 /// Card container.

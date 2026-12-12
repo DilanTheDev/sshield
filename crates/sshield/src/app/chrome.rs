@@ -110,7 +110,7 @@ impl App {
         let mut activate: Option<usize> = None;
         egui::Panel::left("sidebar")
             .resizable(false)
-            .exact_size(ui::SIDEBAR_W)
+            .exact_size(self.nav_width)
             .frame(
                 egui::Frame::NONE
                     .fill(p.chrome)

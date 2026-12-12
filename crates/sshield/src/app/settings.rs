@@ -219,20 +219,53 @@ impl App {
     }
 
     pub(super) fn settings_keys(&mut self, ui: &mut egui::Ui) {
-        ui.heading("SSH keys");
-        ui.label("Private keys live only inside the encrypted vault.");
+        let p = self.pal();
         let mut delete: Option<Id> = None;
+        if self.lib.identities.is_empty() {
+            ui.label(
+                RichText::new("No keys yet. Generate one or import an existing key below.")
+                    .color(p.muted),
+            );
+        }
         for i in &self.lib.identities {
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(self.sel_identity.as_ref() == Some(&i.id), i.name.clone())
-                    .clicked()
-                {
-                    self.sel_identity = Some(i.id.clone());
-                }
-                if ui.small_button("Delete").clicked() {
-                    delete = Some(i.id.clone());
-                }
+            let sel = self.sel_identity.as_ref() == Some(&i.id);
+            let mut frame = ui::card(&p);
+            if sel {
+                frame = frame.stroke(egui::Stroke::new(1.0, p.accent));
+            }
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width().min(760.0));
+                ui.horizontal(|ui| {
+                    ui::avatar(ui, &i.name, 32.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(&i.name).strong());
+                        ui.label(
+                            RichText::new(if i.passphrase.is_some() {
+                                "Private key · passphrase saved"
+                            } else {
+                                "Private key"
+                            })
+                            .size(12.0)
+                            .color(p.muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(RichText::new("Delete").color(p.danger)).clicked() {
+                            delete = Some(i.id.clone());
+                        }
+                        if ui
+                            .button(if sel {
+                                "Hide public key"
+                            } else {
+                                "Show public key"
+                            })
+                            .clicked()
+                        {
+                            self.sel_identity = if sel { None } else { Some(i.id.clone()) };
+                        }
+                    });
+                });
             });
         }
         if let Some(id) = delete {
@@ -263,16 +296,16 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Cannot read key: {e}"));
+                    ui.colored_label(p.danger, format!("Cannot read key: {e}"));
                 }
             }
         }
-        ui.separator();
-        ui.label(RichText::new("Add a key").strong());
+        ui::section(ui, &p, "Add a key");
         ui.add(
             egui::TextEdit::singleline(&mut self.key_name)
-                .hint_text("name")
-                .desired_width(200.0),
+                .hint_text("Key name")
+                .desired_width(260.0)
+                .margin(egui::Margin::symmetric(10, 7)),
         );
         ui.horizontal(|ui| {
             if ui.button("Generate Ed25519").clicked() {
@@ -300,17 +333,25 @@ impl App {
                 }
             }
         });
-        ui.label("…or import (path to a key file, or paste the key text):");
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Or import an existing key: a path to the key file, or the key text itself",
+            )
+            .color(p.muted),
+        );
         ui.add(
             egui::TextEdit::multiline(&mut self.key_import)
                 .desired_rows(3)
-                .desired_width(f32::INFINITY)
+                .desired_width(760.0_f32.min(ui.available_width()))
                 .font(egui::TextStyle::Monospace),
         );
         ui.add(
             egui::TextEdit::singleline(&mut self.key_pass)
                 .password(true)
-                .hint_text("passphrase (if the key has one)"),
+                .hint_text("Passphrase (if the key has one)")
+                .desired_width(260.0)
+                .margin(egui::Margin::symmetric(10, 7)),
         );
         if ui.button("Import").clicked() {
             let src = self.key_import.trim().to_string();
@@ -406,7 +447,7 @@ impl App {
                     *col = ((cc.r() as u32) << 16) | ((cc.g() as u32) << 8) | cc.b() as u32;
                     changed = true;
                 }
-                if ui.small_button("✕").clicked() {
+                if ui.button("✕").clicked() {
                     remove = Some(i);
                 }
             });
