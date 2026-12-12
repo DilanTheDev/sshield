@@ -8,18 +8,23 @@
 //! * [`sftp`]      – file browser backend
 //! * [`sshconfig`] – import from `~/.ssh/config`
 
+pub mod containers;
 #[cfg(feature = "devserver")]
 pub mod devserver;
 pub mod export;
 pub mod forward;
 pub mod model;
+pub mod plain;
 pub mod sftp;
 pub mod share;
 pub mod ssh;
 pub mod sshconfig;
 pub mod sync;
+pub mod sysagent;
+pub mod tailscale;
 pub mod vault;
 pub mod vpn;
+pub mod x11;
 
 pub use model::*;
 pub use russh;

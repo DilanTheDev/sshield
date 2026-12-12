@@ -28,6 +28,9 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 [dev-dependencies]
 tokio-test = "0.4.6"
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+serialport = { version = "4", default-features = false }
+
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock"] }
 

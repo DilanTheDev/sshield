@@ -253,6 +253,21 @@ impl App {
                         import = true;
                         ui.close();
                     }
+                    if !cfg!(target_os = "android")
+                        && ui
+                            .button("Import from Tailscale…")
+                            .on_hover_text("Adds the machines in your tailnet as hosts")
+                            .clicked()
+                    {
+                        let user = std::env::var("USER")
+                            .or_else(|_| std::env::var("USERNAME"))
+                            .unwrap_or_else(|_| "root".into());
+                        self.tailscale = Some(
+                            sshield_core::tailscale::local_status()
+                                .and_then(|j| sshield_core::tailscale::parse_status(&j, &user)),
+                        );
+                        ui.close();
+                    }
                     ui.separator();
                     ui.label(
                         RichText::new("Passwords are never exported")
@@ -416,6 +431,69 @@ impl App {
 
     // ---------------------------------------------------------- dialogs
 
+    /// Result of "Import from Tailscale": pick up the machines that are not hosts yet.
+    pub(super) fn tailscale_window(&mut self, ctx: &egui::Context) {
+        let Some(result) = &self.tailscale else {
+            return;
+        };
+        let pal = self.pal();
+        let fresh: Vec<Host> = match result {
+            Ok(found) => found
+                .iter()
+                .filter(|h| !self.lib.hosts.iter().any(|x| x.hostname == h.hostname))
+                .cloned()
+                .collect(),
+            Err(_) => vec![],
+        };
+        let mut open = true;
+        let mut add = false;
+        egui::Window::new("Import from Tailscale")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(460.0)
+            .show(ctx, |ui| match result {
+                Err(e) => {
+                    ui.colored_label(pal.danger, e);
+                }
+                Ok(found) if fresh.is_empty() => {
+                    ui.label(format!(
+                        "All {} machine(s) in your tailnet are already in your hosts.",
+                        found.len()
+                    ));
+                }
+                Ok(_) => {
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for h in &fresh {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&h.label).strong());
+                                ui.label(RichText::new(&h.hostname).color(pal.muted));
+                                ui.label(RichText::new(h.tags.join(" · ")).color(pal.muted));
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("They are added to a \"Tailscale\" group with your local user name; edit a host to change the user or login method.")
+                            .color(pal.muted),
+                    );
+                    if ui
+                        .add(ui::primary(&pal, &format!("Add {} host(s)", fresh.len())))
+                        .clicked()
+                    {
+                        add = true;
+                    }
+                }
+            });
+        if add {
+            let n = fresh.len();
+            self.mutate(|l| l.hosts.extend(fresh));
+            self.toast(format!("Imported {n} hosts from Tailscale"));
+            self.tailscale = None;
+        } else if !open {
+            self.tailscale = None;
+        }
+    }
+
     pub(super) fn host_editor_window(&mut self, ctx: &egui::Context) {
         let pal = self.pal();
         let Some(ed) = &mut self.editor else { return };
@@ -450,22 +528,90 @@ impl App {
                                 ui.label("Label");
                                 ui.text_edit_singleline(&mut ed.host.label);
                                 ui.end_row();
-                                ui.label("Hostname / IP");
-                                ui.text_edit_singleline(&mut ed.host.hostname);
+                                ui.label("Type");
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut ed.proto, 0, "SSH");
+                                    if ui
+                                        .selectable_value(&mut ed.proto, 1, "Telnet")
+                                        .on_hover_text("Unencrypted. For network gear and legacy systems.")
+                                        .clicked()
+                                        && ed.host.port == 22
+                                    {
+                                        ed.host.port = 23;
+                                    }
+                                    if !cfg!(target_os = "android") {
+                                        ui.selectable_value(&mut ed.proto, 2, "Serial")
+                                            .on_hover_text("A console cable plugged into this computer.");
+                                    }
+                                });
                                 ui.end_row();
-                                ui.label("Port");
-                                ui.add(egui::DragValue::new(&mut ed.host.port).range(1..=65535));
-                                ui.end_row();
+                                if ed.proto == 2 {
+                                    ui.label("Device");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ed.serial_device)
+                                                .hint_text(if cfg!(windows) {
+                                                    "COM3"
+                                                } else {
+                                                    "/dev/ttyUSB0"
+                                                })
+                                                .desired_width(180.0),
+                                        );
+                                        egui::ComboBox::from_id_salt("serial_ports")
+                                            .selected_text("Detected…")
+                                            .show_ui(ui, |ui| {
+                                                let ports = sshield_core::plain::serial_ports();
+                                                if ports.is_empty() {
+                                                    ui.label("No serial ports found");
+                                                }
+                                                for p in ports {
+                                                    if ui.selectable_label(false, &p).clicked() {
+                                                        ed.serial_device = p;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.end_row();
+                                    ui.label("Speed (baud)");
+                                    egui::ComboBox::from_id_salt("baud")
+                                        .selected_text(ed.serial_baud.to_string())
+                                        .show_ui(ui, |ui| {
+                                            for b in [9600u32, 19200, 38400, 57600, 115_200, 230_400, 460_800, 921_600] {
+                                                ui.selectable_value(&mut ed.serial_baud, b, b.to_string());
+                                            }
+                                        });
+                                    ui.end_row();
+                                } else {
+                                    ui.label("Hostname / IP");
+                                    ui.text_edit_singleline(&mut ed.host.hostname);
+                                    ui.end_row();
+                                    ui.label("Port");
+                                    ui.add(egui::DragValue::new(&mut ed.host.port).range(1..=65535));
+                                    ui.end_row();
+                                }
+                                if ed.proto == 0 {
                                 ui.label("Username");
                                 ui.text_edit_singleline(&mut ed.host.username);
                                 ui.end_row();
                                 ui.label("Authentication");
-                                ui.horizontal(|ui| {
-                                    ui.selectable_value(&mut ed.auth_kind, 0, "Ask");
-                                    ui.selectable_value(&mut ed.auth_kind, 1, "Password");
-                                    ui.selectable_value(&mut ed.auth_kind, 2, "Saved key");
-                                    ui.selectable_value(&mut ed.auth_kind, 3, "Key file");
-                                });
+                                {
+                                    let names = [
+                                        "Ask every time",
+                                        "Password",
+                                        "Saved key (Keychain)",
+                                        "Key file",
+                                        "SSH agent / security key",
+                                        "Password from a command",
+                                    ];
+                                    egui::ComboBox::from_id_salt("auth_kind")
+                                        .width(220.0)
+                                        .selected_text(names[ed.auth_kind.min(5)])
+                                        .show_ui(ui, |ui| {
+                                            for (i, n) in names.iter().enumerate() {
+                                                ui.selectable_value(&mut ed.auth_kind, i, *n);
+                                            }
+                                        });
+                                }
                                 ui.end_row();
                                 match ed.auth_kind {
                                     1 => {
@@ -508,7 +654,25 @@ impl App {
                                         );
                                         ui.end_row();
                                     }
+                                    4 => {
+                                        ui.label("");
+                                        ui.small("Uses the SSH agent on this computer: hardware security keys (FIDO2 / YubiKey)\nand password-manager agents (1Password, Bitwarden). Touch your key when it blinks.");
+                                        ui.end_row();
+                                    }
+                                    5 => {
+                                        ui.label("Password command");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ed.pw_command)
+                                                .hint_text("op read op://Servers/web1/password")
+                                                .font(egui::TextStyle::Monospace),
+                                        );
+                                        ui.end_row();
+                                        ui.label("");
+                                        ui.small("Runs on this computer at connect time; the first line it prints is used as the password. Examples: bw get password web1 · keepassxc-cli show -sa password db.kdbx web1");
+                                        ui.end_row();
+                                    }
                                     _ => {}
+                                }
                                 }
                                 ui.label("Group");
                                 ui.text_edit_singleline(&mut ed.host.group);
@@ -519,6 +683,7 @@ impl App {
                                         .hint_text("prod, db, eu-west"),
                                 );
                                 ui.end_row();
+                                if ed.proto == 0 {
                                 ui.label("Jump host");
                                 egui::ComboBox::from_id_salt("jump")
                                     .selected_text(
@@ -562,6 +727,7 @@ impl App {
                                         ui.selectable_value(&mut ed.vpn_choice, 2, "Never use VPN");
                                     });
                                 ui.end_row();
+                                }
                                 ui.label("Terminal theme");
                                 egui::ComboBox::from_id_salt("hth")
                                     .selected_text(if ed.theme.is_empty() {
@@ -584,6 +750,7 @@ impl App {
                                         }
                                     });
                                 ui.end_row();
+                                if ed.proto == 0 {
                                 ui.label("Keep-alive (s)");
                                 ui.add(
                                     egui::DragValue::new(&mut ed.host.keepalive_secs)
@@ -604,12 +771,36 @@ impl App {
                                         .hint_text("KEY=value (server must allow AcceptEnv)"),
                                 );
                                 ui.end_row();
+                                ui.label("Stay connected");
+                                ui.vertical(|ui| {
+                                    ui.checkbox(&mut ed.host.auto_reconnect, "Reconnect automatically when the connection drops");
+                                    ui.horizontal(|ui| {
+                                        ui.label("tmux session");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ed.host.tmux_session)
+                                                .hint_text("off")
+                                                .desired_width(120.0),
+                                        )
+                                        .on_hover_text("Attach to (or create) this tmux session on login, so running work survives disconnects. Needs tmux on the server.");
+                                    });
+                                });
+                                ui.end_row();
+                                ui.label("Forwarding");
+                                ui.vertical(|ui| {
+                                    ui.checkbox(&mut ed.host.forward_agent, "Agent forwarding (-A)")
+                                        .on_hover_text("Lets this server use your keys for onward connections while you are connected. Only enable for servers you trust: its administrators can use your keys during that time.");
+                                    ui.checkbox(&mut ed.host.forward_x11, "X11 forwarding (-X)")
+                                        .on_hover_text("Shows graphical programs from the server on this computer. Needs an X server here (built in on Linux; VcXsrv or X410 on Windows).");
+                                });
+                                ui.end_row();
+                                }
                                 ui.label("Notes");
                                 ui.add(
                                     egui::TextEdit::multiline(&mut ed.host.notes).desired_rows(2),
                                 );
                                 ui.end_row();
                             });
+                        if ed.proto == 0 {
                         ui.separator();
                         ui.label(RichText::new("Port forwarding").strong());
                         let mut remove: Option<usize> = None;
@@ -668,6 +859,7 @@ impl App {
                                 dest_host: "localhost".into(),
                                 dest_port: 80,
                             });
+                        }
                         }
                     });
                 if !ed.error.is_empty() {
@@ -757,13 +949,10 @@ pub(super) fn host_grid(
                                 );
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!(
-                                            "{}@{}:{}",
-                                            h.username, h.hostname, h.port
-                                        ))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(p.muted),
+                                        RichText::new(h.address())
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(p.muted),
                                     )
                                     .truncate()
                                     .selectable(false),
@@ -821,7 +1010,7 @@ pub(super) fn host_grid(
                             if ui.add(ui::primary(p, "Connect")).clicked() {
                                 actions.push(Action::Connect(h.id.clone()));
                             }
-                            if ui.button("SFTP").clicked() {
+                            if h.protocol.is_ssh() && ui.button("SFTP").clicked() {
                                 actions.push(Action::Sftp(h.id.clone()));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -30,6 +30,15 @@ pub enum Auth {
         path: String,
         passphrase: Option<String>,
     },
+    /// Keys held by the system SSH agent (`SSH_AUTH_SOCK`, the Windows OpenSSH agent or
+    /// Pageant). This is also how hardware keys (FIDO2 / YubiKey) and password-manager
+    /// agents (1Password, Bitwarden, KeePassXC) are used.
+    Agent,
+    /// Run a local command and use its first output line as the password, e.g.
+    /// `op read op://vault/server/password` or `bw get password server`.
+    Command {
+        command: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -39,6 +48,9 @@ pub struct Identity {
     /// OpenSSH / PEM / PuTTY private key text.
     pub private_key: String,
     pub passphrase: Option<String>,
+    /// Optional OpenSSH user certificate (`…-cert.pub` contents) signed by your CA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -61,6 +73,24 @@ pub struct PortForward {
     /// Unused for [`ForwardKind::Dynamic`].
     pub dest_host: String,
     pub dest_port: u16,
+}
+
+/// What kind of endpoint a host entry is.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    /// Plain Telnet (unencrypted) to `hostname:port`.
+    Telnet,
+    /// Local serial port (console cable). `hostname`/`port` are unused.
+    Serial { device: String, baud: u32 },
+}
+
+impl Protocol {
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, Protocol::Ssh)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -88,6 +118,21 @@ pub struct Host {
     pub theme: Option<String>,
     pub favorite: bool,
     pub last_connected: Option<u64>,
+    #[serde(default, skip_serializing_if = "Protocol::is_ssh")]
+    pub protocol: Protocol,
+    /// Let the server use your keys for onward connections (`ssh -A`).
+    #[serde(default)]
+    pub forward_agent: bool,
+    /// Show remote graphical programs on your local X display (`ssh -X`).
+    #[serde(default)]
+    pub forward_x11: bool,
+    /// Reconnect automatically when the connection drops unexpectedly.
+    #[serde(default)]
+    pub auto_reconnect: bool,
+    /// When set, the shell attaches to (or creates) this tmux session, so work survives
+    /// disconnects and reconnects pick up where you left off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tmux_session: String,
 }
 
 impl Host {
@@ -111,7 +156,32 @@ impl Host {
             theme: None,
             favorite: false,
             last_connected: None,
+            protocol: Protocol::Ssh,
+            forward_agent: false,
+            forward_x11: false,
+            auto_reconnect: false,
+            tmux_session: String::new(),
         }
+    }
+
+    /// Short address for display: `user@host:port`, `telnet host:port` or `serial COM3 @ 9600`.
+    pub fn address(&self) -> String {
+        match &self.protocol {
+            Protocol::Ssh => format!("{}@{}:{}", self.username, self.hostname, self.port),
+            Protocol::Telnet => format!("telnet {}:{}", self.hostname, self.port),
+            Protocol::Serial { device, baud } => format!("serial {device} @ {baud}"),
+        }
+    }
+
+    /// The command that attaches to this host's tmux session, if one is configured.
+    /// The name is restricted to safe characters so it can never inject shell syntax.
+    pub fn tmux_command(&self) -> Option<String> {
+        let name: String = self
+            .tmux_session
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect();
+        (!name.is_empty()).then(|| format!("tmux new-session -A -s {name}"))
     }
 }
 

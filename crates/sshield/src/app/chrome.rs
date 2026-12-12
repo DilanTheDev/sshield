@@ -320,10 +320,7 @@ impl App {
                     match self.tabs.get(self.active).map(|t| &t.kind) {
                         Some(TabKind::Term(tt)) => {
                             let (cols, rows) = tt.term.size();
-                            ui.label(small(format!(
-                                "{}@{}:{}",
-                                tt.host.username, tt.host.hostname, tt.host.port
-                            )));
+                            ui.label(small(tt.host.address()));
                             if !tt.via.is_empty() {
                                 ui.label(small(tt.via.clone()));
                             }
@@ -377,7 +374,15 @@ impl App {
         };
         match kind_tag {
             0 => self.home_shell(ui),
-            1 => self.terminal_body(ui, active),
+            1 => {
+                let id = self.tabs[active].id;
+                match self.split {
+                    Some(sp) if sp.a == id || sp.b == id => self.split_body(ui, sp),
+                    _ => {
+                        self.terminal_body(ui, active, true);
+                    }
+                }
+            }
             3 => self.shared_body(ui, active),
             _ => {
                 let theme = self.theme.clone();
@@ -416,6 +421,8 @@ impl App {
         self.palette_window(ctx);
         self.schedules_window(ctx);
         self.share_windows(ctx);
+        self.containers_window(ctx);
+        self.tailscale_window(ctx);
         if let Some(id) = self.confirm_delete.clone() {
             let name = self
                 .lib

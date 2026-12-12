@@ -50,6 +50,10 @@ fn alias(h: &Host) -> String {
 pub fn ssh_config(lib: &Library) -> String {
     let mut out = String::from("# Exported from sshield\n");
     for h in &lib.hosts {
+        // Telnet and serial entries have no OpenSSH equivalent.
+        if !h.protocol.is_ssh() {
+            continue;
+        }
         out.push_str(&format!(
             "\nHost {}\n    HostName {}\n",
             alias(h),
@@ -74,6 +78,12 @@ pub fn ssh_config(lib: &Library) -> String {
         if h.keepalive_secs > 0 {
             out.push_str(&format!("    ServerAliveInterval {}\n", h.keepalive_secs));
         }
+        if h.forward_agent {
+            out.push_str("    ForwardAgent yes\n");
+        }
+        if h.forward_x11 {
+            out.push_str("    ForwardX11 yes\n");
+        }
     }
     out
 }
@@ -95,7 +105,15 @@ mod tests {
         lib.hosts = vec![jump, h];
         let j = hosts_json(&lib);
         assert!(!j.contains("hunter2"));
+        let mut serial = Host::new("console", "/dev/ttyUSB0", "");
+        serial.protocol = crate::Protocol::Serial {
+            device: "/dev/ttyUSB0".into(),
+            baud: 9600,
+        };
+        lib.hosts.push(serial);
+        lib.hosts[1].forward_agent = true;
         let c = ssh_config(&lib);
+        assert!(!c.contains("ttyUSB0") && c.contains("ForwardAgent yes"));
         assert!(
             c.contains("Host web-1") && c.contains("Port 2222") && c.contains("ProxyJump bastion")
         );

@@ -255,11 +255,7 @@ impl App {
                             delete = Some(i.id.clone());
                         }
                         if ui
-                            .button(if sel {
-                                "Hide public key"
-                            } else {
-                                "Show public key"
-                            })
+                            .button(if sel { "Hide details" } else { "Details" })
                             .clicked()
                         {
                             self.sel_identity = if sel { None } else { Some(i.id.clone()) };
@@ -272,6 +268,7 @@ impl App {
             self.mutate(|l| l.identities.retain(|i| i.id != id));
             self.sel_identity = None;
         }
+        let mut cert_change: Option<(Id, Option<String>)> = None;
         if let Some(i) = self
             .sel_identity
             .as_ref()
@@ -299,6 +296,61 @@ impl App {
                     ui.colored_label(p.danger, format!("Cannot read key: {e}"));
                 }
             }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Certificate").strong());
+            match &i.certificate {
+                Some(cert) => {
+                    match ssh::describe_certificate(cert) {
+                        Ok(d) => ui.label(d),
+                        Err(e) => ui.colored_label(p.danger, e),
+                    };
+                    if ui.button("Remove certificate").clicked() {
+                        cert_change = Some((i.id.clone(), None));
+                    }
+                }
+                None => {
+                    ui.label(
+                        RichText::new("If your organisation signs keys with an SSH certificate authority, paste the certificate (the …-cert.pub file) here.")
+                            .color(p.muted),
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.cert_in)
+                            .desired_rows(2)
+                            .desired_width(760.0_f32.min(ui.available_width()))
+                            .hint_text("ssh-ed25519-cert-v01@openssh.com AAAA…")
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if ui.button("Attach certificate").clicked() {
+                        let text = self.cert_in.trim().to_string();
+                        let text = if text.contains("-cert-v01@openssh.com") {
+                            text
+                        } else {
+                            std::fs::read_to_string(&text).unwrap_or(text)
+                        };
+                        let checked = sshield_core::russh::keys::decode_secret_key(
+                            &i.private_key,
+                            i.passphrase.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())
+                        .and_then(|k| ssh::parse_user_certificate(&text, &k).map(|_| ()));
+                        match checked {
+                            Ok(()) => {
+                                cert_change = Some((i.id.clone(), Some(text.trim().to_string())));
+                                self.key_error.clear();
+                            }
+                            Err(e) => self.key_error = format!("Certificate not attached: {e}"),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((id, cert)) = cert_change {
+            self.cert_in.clear();
+            self.mutate(|l| {
+                if let Some(i) = l.identities.iter_mut().find(|i| i.id == id) {
+                    i.certificate = cert;
+                }
+            });
         }
         ui::section(ui, &p, "Add a key");
         ui.add(
@@ -324,6 +376,7 @@ impl App {
                                 name,
                                 private_key: pem,
                                 passphrase: None,
+                                certificate: None,
                             })
                         });
                         self.key_name.clear();
@@ -376,6 +429,7 @@ impl App {
                             name,
                             private_key: text,
                             passphrase: pass,
+                            certificate: None,
                         })
                     });
                     self.key_import.clear();
@@ -390,6 +444,59 @@ impl App {
         }
         if !self.key_error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &self.key_error);
+        }
+        self.host_cas(ui, &p);
+    }
+
+    /// Certificate authorities trusted to vouch for servers (host certificates).
+    fn host_cas(&mut self, ui: &mut egui::Ui, p: &ui::Palette) {
+        ui::section(ui, p, "Trusted server certificate authorities");
+        ui.label(
+            RichText::new("Servers that present a host certificate signed by one of these are trusted without the usual first-connection question.")
+                .color(p.muted),
+        );
+        let kh = self.known_hosts();
+        let mut remove = None;
+        for ca in ssh::cert_authorities(&kh) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&ca.patterns).strong());
+                ui.label(RichText::new(&ca.fingerprint).monospace().color(p.muted));
+                if ui.button(RichText::new("Remove").color(p.danger)).clicked() {
+                    remove = Some(ca.clone());
+                }
+            });
+        }
+        if let Some(ca) = remove {
+            if let Err(e) = ssh::remove_cert_authority(&kh, &ca) {
+                self.ca_error = e;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ca_pattern_in)
+                    .hint_text("hosts, e.g. *.example.com or *")
+                    .desired_width(220.0)
+                    .margin(egui::Margin::symmetric(10, 7)),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ca_key_in)
+                    .hint_text("CA public key: ssh-ed25519 AAAA…")
+                    .desired_width(360.0)
+                    .margin(egui::Margin::symmetric(10, 7)),
+            );
+            if ui.button("Trust").clicked() {
+                match ssh::add_cert_authority(&kh, &self.ca_pattern_in, &self.ca_key_in) {
+                    Ok(_) => {
+                        self.ca_pattern_in.clear();
+                        self.ca_key_in.clear();
+                        self.ca_error.clear();
+                    }
+                    Err(e) => self.ca_error = e,
+                }
+            }
+        });
+        if !self.ca_error.is_empty() {
+            ui.colored_label(p.danger, &self.ca_error);
         }
     }
 

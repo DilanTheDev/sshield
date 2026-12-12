@@ -8,12 +8,13 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (path, pw) = (&a[1], &a[2]);
     let mut lib = Library::default();
-    let (pem, _) = generate_ed25519("demo").unwrap();
+    let (pem, public) = generate_ed25519("demo").unwrap();
     let key = Identity {
         id: new_id(),
         name: "laptop-ed25519".into(),
         private_key: pem,
         passphrase: None,
+        certificate: None,
     };
 
     let mut dev = Host::new("devserver", "127.0.0.1", "demo");
@@ -58,6 +59,20 @@ fn main() {
 
     lib.hosts = vec![dev, bastion, db, web];
     lib.identities = vec![key];
+    // Optional, for manual testing against your own servers:
+    //   SSHIELD_SEED_EXTRA=<file>  JSON array of extra hosts ("auth":{"type":"identity","id":"demo-key"}
+    //                              refers to the generated key)
+    //   SSHIELD_SEED_PUBKEY=<file> where to write that key's public half
+    if let Ok(f) = std::env::var("SSHIELD_SEED_PUBKEY") {
+        std::fs::write(f, format!("{public}\n")).unwrap();
+    }
+    if let Ok(f) = std::env::var("SSHIELD_SEED_EXTRA") {
+        let text = std::fs::read_to_string(f)
+            .unwrap()
+            .replace("demo-key", &lib.identities[0].id);
+        let extra: Vec<Host> = serde_json::from_str(&text).unwrap();
+        lib.hosts.extend(extra);
+    }
     lib.snippets = vec![
         Snippet {
             id: new_id(),

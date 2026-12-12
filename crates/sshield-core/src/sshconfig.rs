@@ -75,6 +75,9 @@ pub fn parse(text: &str) -> Vec<Host> {
             if let Some(v) = get("serveraliveinterval").and_then(|v| v.parse().ok()) {
                 h.keepalive_secs = v;
             }
+            let yes = |v: Option<String>| v.is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+            h.forward_agent = yes(get("forwardagent"));
+            h.forward_x11 = yes(get("forwardx11")) || yes(get("forwardx11trusted"));
             for (k, v) in &b.kv {
                 let kind = match k.as_str() {
                     "localforward" => ForwardKind::Local,
