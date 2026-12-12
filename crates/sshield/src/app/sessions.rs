@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Automatic reconnects give up after this many failed attempts in a row.
+pub(super) const MAX_RECONNECTS: u32 = 10;
+
+/// Back-off before reconnect attempt `n` (1-based): 2s, 4s, 8s, 16s, then 30s.
+pub(super) fn reconnect_delay(n: u32) -> Duration {
+    Duration::from_secs((1u64 << n.min(5)).min(30))
+}
+
 impl App {
     pub(super) fn new_tab(&mut self, title: String, kind: TabKind) -> u64 {
         let id = self.next_id;
@@ -33,9 +41,54 @@ impl App {
             warnings: vec![],
             started: Instant::now(),
             via: String::new(),
+            reconnect: None,
         };
         let id = self.new_tab(title, TabKind::Term(Box::new(tab)));
         self.start_connect(id, host, true);
+    }
+
+    /// Open a second session to the active terminal's host and show both side by side
+    /// (or stacked).
+    pub(super) fn split_new_session(&mut self, side_by_side: bool) {
+        let Some(Tab {
+            id,
+            kind: TabKind::Term(tt),
+            ..
+        }) = self.tabs.get(self.active)
+        else {
+            return;
+        };
+        let (a, host) = (*id, tt.host.clone());
+        self.open_host(host);
+        let b = self.tabs[self.active].id;
+        self.split = Some(Split { a, b, side_by_side });
+    }
+
+    /// Start reconnects that are due (hosts with "reconnect automatically").
+    pub(super) fn run_reconnects(&mut self) {
+        let now = Instant::now();
+        let mut due: Vec<(u64, Host)> = vec![];
+        let mut next: Option<Duration> = None;
+        for t in &mut self.tabs {
+            if let TabKind::Term(tt) = &mut t.kind {
+                if let (TermState::Closed(_), Some((when, _))) = (&tt.state, tt.reconnect) {
+                    if when <= now {
+                        tt.state = TermState::Connecting;
+                        due.push((t.id, tt.host.clone()));
+                    } else {
+                        let wait = when - now;
+                        next = Some(next.map_or(wait, |n| n.min(wait)));
+                    }
+                }
+            }
+        }
+        for (id, host) in due {
+            self.start_connect(id, host, true);
+        }
+        if let Some(wait) = next {
+            self.ctx
+                .request_repaint_after(wait.min(Duration::from_secs(1)));
+        }
     }
 
     pub(super) fn open_sftp(&mut self, host: Host) {
@@ -61,6 +114,21 @@ impl App {
     }
 
     pub(super) fn start_connect(&mut self, tab_id: u64, host: Host, want_shell: bool) {
+        let size = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::Term(t) => Some(t.term.size()),
+                _ => None,
+            })
+            .unwrap_or((120, 30));
+        if !host.protocol.is_ssh() {
+            if !want_shell {
+                return self.fail_tab(tab_id, "File transfer needs an SSH host.".into());
+            }
+            return self.start_plain(tab_id, host, size);
+        }
         let chain = match self.lib.jump_chain(&host) {
             Ok(c) => c,
             Err(e) => return self.fail_tab(tab_id, e),
@@ -153,14 +221,65 @@ impl App {
                 } else {
                     None
                 };
+                warnings.extend(conn.notes.iter().cloned());
                 Ok(Box::new(SessionReady {
-                    conn,
+                    conn: Some(conn),
                     shell,
                     forwards,
                     warnings,
                 }))
             }
             .await;
+            let _ = tx.send(UiMsg::Session { tab: tab_id, res });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Telnet and serial sessions: no SSH connection, just a byte stream to a terminal.
+    fn start_plain(&mut self, tab_id: u64, host: Host, (cols, rows): (u16, u16)) {
+        if let Some(TabKind::Term(t)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == tab_id)
+            .map(|t| &mut t.kind)
+        {
+            t.via = match &host.protocol {
+                Protocol::Telnet => "· Telnet (not encrypted)".into(),
+                Protocol::Serial { baud, .. } => format!("· serial {baud} baud"),
+                Protocol::Ssh => String::new(),
+            };
+        }
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.rt.spawn(async move {
+            let opened = match &host.protocol {
+                Protocol::Telnet => {
+                    sshield_core::plain::open_telnet(&host.hostname, host.port, cols, rows).await
+                }
+                Protocol::Serial { device, baud } => {
+                    sshield_core::plain::open_serial(device, *baud).await
+                }
+                Protocol::Ssh => Err("not a plain session".into()),
+            };
+            let res = opened.map(|mut sh| {
+                let (etx, erx) = channel::<ShellEvent>();
+                let ctx2 = ctx.clone();
+                tokio::spawn(async move {
+                    while let Some(ev) = sh.rx.recv().await {
+                        let end = matches!(ev, ShellEvent::Exit(_));
+                        let _ = etx.send(ev);
+                        ctx2.request_repaint();
+                        if end {
+                            break;
+                        }
+                    }
+                });
+                Box::new(SessionReady {
+                    conn: None,
+                    shell: Some((sh.tx, erx)),
+                    forwards: vec![],
+                    warnings: vec![],
+                })
+            });
             let _ = tx.send(UiMsg::Session { tab: tab_id, res });
             ctx.request_repaint();
         });
@@ -178,13 +297,23 @@ impl App {
             return;
         };
         match (res, &mut t.kind) {
-            (Err(e), TabKind::Term(tt)) => tt.state = TermState::Closed(e),
+            (Err(e), TabKind::Term(tt)) => {
+                // a failed automatic reconnect backs off and tries again, up to a limit
+                tt.reconnect = match tt.reconnect {
+                    Some((_, n)) if n < MAX_RECONNECTS => {
+                        Some((Instant::now() + reconnect_delay(n + 1), n + 1))
+                    }
+                    _ => None,
+                };
+                tt.state = TermState::Closed(e);
+            }
             (Err(e), TabKind::Sftp(s)) => s.state = SftpState::Failed(e),
             (Ok(r), TabKind::Term(tt)) => {
-                tt.banner = r.conn.banner.clone();
+                tt.banner = r.conn.as_ref().and_then(|c| c.banner.clone());
                 tt.warnings = r.warnings;
                 tt.forwards = r.forwards;
-                tt.conn = Some(r.conn);
+                tt.conn = r.conn;
+                tt.reconnect = None;
                 if let Some((tx, rx)) = r.shell {
                     tt.tx = Some(tx);
                     tt.ev_rx = Some(rx);
@@ -204,7 +333,10 @@ impl App {
                 }
             }
             (Ok(r), TabKind::Sftp(s)) => {
-                s.state = SftpState::Ready(Box::new(SftpTab::new(handle, ctx, r.conn)));
+                s.state = match r.conn {
+                    Some(conn) => SftpState::Ready(Box::new(SftpTab::new(handle, ctx, conn))),
+                    None => SftpState::Failed("File transfer needs an SSH host.".into()),
+                };
             }
             _ => {}
         }
@@ -267,8 +399,14 @@ impl App {
                                 }
                             }
                             Ok(ShellEvent::Exit(code)) => {
+                                // No exit status means the connection went away rather than
+                                // the shell ending: that is what auto-reconnect is for.
+                                if code.is_none() && tt.host.auto_reconnect {
+                                    tt.reconnect = Some((Instant::now() + reconnect_delay(1), 1));
+                                }
                                 closed = Some(match code {
-                                    Some(0) | None => "Session closed.".into(),
+                                    Some(0) => "Session closed.".into(),
+                                    None => "Connection lost.".into(),
                                     Some(c) => format!("Session closed (exit status {c})."),
                                 });
                                 break;
@@ -333,6 +471,7 @@ impl App {
                     tt.tx = None;
                     tt.ev_rx = None;
                     tt.forwards.clear();
+                    tt.conn = None;
                 }
             }
         }

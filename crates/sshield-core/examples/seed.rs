@@ -14,6 +14,7 @@ fn main() {
         name: "laptop-ed25519".into(),
         private_key: pem,
         passphrase: None,
+        certificate: None,
     };
 
     let mut dev = Host::new("devserver", "127.0.0.1", "demo");

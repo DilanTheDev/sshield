@@ -377,7 +377,15 @@ impl App {
         };
         match kind_tag {
             0 => self.home_shell(ui),
-            1 => self.terminal_body(ui, active),
+            1 => {
+                let id = self.tabs[active].id;
+                match self.split {
+                    Some(sp) if sp.a == id || sp.b == id => self.split_body(ui, sp),
+                    _ => {
+                        self.terminal_body(ui, active, true);
+                    }
+                }
+            }
             3 => self.shared_body(ui, active),
             _ => {
                 let theme = self.theme.clone();
@@ -416,6 +424,8 @@ impl App {
         self.palette_window(ctx);
         self.schedules_window(ctx);
         self.share_windows(ctx);
+        self.containers_window(ctx);
+        self.tailscale_window(ctx);
         if let Some(id) = self.confirm_delete.clone() {
             let name = self
                 .lib

@@ -3,7 +3,25 @@
 use super::*;
 
 impl App {
-    pub(super) fn terminal_body(&mut self, ui: &mut egui::Ui, idx: usize) {
+    /// Draw one terminal tab. `focused` = this pane receives the keyboard. Returns true when
+    /// the pane was clicked (split view uses that to move focus).
+    pub(super) fn terminal_body(&mut self, ui: &mut egui::Ui, idx: usize, focused: bool) -> bool {
+        let tab_id = self.tabs[idx].id;
+        let in_split = self.split.is_some_and(|s| s.a == tab_id || s.b == tab_id);
+        let others: Vec<(u64, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != tab_id && matches!(t.kind, TabKind::Term(_)))
+            .map(|t| (t.id, t.title.clone()))
+            .collect();
+        let recording = self.recording.as_ref().map(|r| r.len());
+        let mut split_with: Option<(u64, bool)> = None;
+        let mut split_new: Option<bool> = None;
+        let mut unsplit = false;
+        let mut toggle_rec = false;
+        let mut open_containers = false;
+        let mut stop_reconnect = false;
+        let mut clicked = false;
         let theme_name = if let TabKind::Term(tt) = &self.tabs[idx].kind {
             tt.host.theme.clone()
         } else {
@@ -28,7 +46,7 @@ impl App {
         let mut zoom = 1.0f32;
         {
             let TabKind::Term(tt) = &mut self.tabs[idx].kind else {
-                return;
+                return false;
             };
             match &tt.state {
                 TermState::Connecting => {
@@ -41,18 +59,39 @@ impl App {
                 TermState::Closed(msg) => {
                     let msg = msg.clone();
                     // keep scrollback visible above the message
-                    egui::Panel::bottom("closed_bar").show(ui, |ui| {
+                    let pending = tt.reconnect;
+                    egui::Panel::bottom(("closed_bar", tab_id)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.colored_label(c(theme.ansi[3]), &msg);
-                            if ui.button("Reconnect").clicked() {
-                                reconnect = true;
+                            match pending {
+                                Some((when, attempt)) => {
+                                    let secs =
+                                        when.saturating_duration_since(Instant::now()).as_secs()
+                                            + 1;
+                                    ui.label(format!(
+                                        "Reconnecting in {secs}s (attempt {attempt} of {})",
+                                        sessions::MAX_RECONNECTS
+                                    ));
+                                    if ui.button("Reconnect now").clicked() {
+                                        reconnect = true;
+                                    }
+                                    if ui.button("Stop").clicked() {
+                                        stop_reconnect = true;
+                                    }
+                                }
+                                None => {
+                                    if ui.button("Reconnect").clicked() {
+                                        reconnect = true;
+                                    }
+                                }
                             }
                         });
                     });
-                    tt.term.show(ui, &theme, &settings, false);
+                    clicked = tt.term.show(ui, &theme, &settings, false).clicked;
                 }
                 TermState::Ready => {
-                    egui::Panel::top("term_bar")
+                    let is_ssh = tt.conn.is_some();
+                    egui::Panel::top(("term_bar", tab_id))
                         .frame(
                             egui::Frame::NONE
                                 .fill(c(theme.bg))
@@ -60,13 +99,79 @@ impl App {
                         )
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                if ui
-                                    .button("SFTP")
-                                    .on_hover_text("Open file browser on this connection")
-                                    .clicked()
+                                if !is_ssh {
+                                    ui.colored_label(c(theme.ansi[3]), tt.via.trim_start_matches("· "));
+                                }
+                                if is_ssh
+                                    && ui
+                                        .button("SFTP")
+                                        .on_hover_text("Open file browser on this connection")
+                                        .clicked()
                                 {
                                     open_sftp = tt.conn.clone();
                                     sftp_host = Some(tt.host.clone());
+                                }
+                                ui.menu_button("Split", |ui| {
+                                    if ui.button("Split right — new session   Ctrl+Shift+D").clicked() {
+                                        split_new = Some(true);
+                                        ui.close();
+                                    }
+                                    if ui.button("Split down — new session   Ctrl+Shift+E").clicked() {
+                                        split_new = Some(false);
+                                        ui.close();
+                                    }
+                                    if !others.is_empty() {
+                                        ui.separator();
+                                        ui.label("Show next to:");
+                                        for (id, title) in &others {
+                                            ui.horizontal(|ui| {
+                                                ui.label(title);
+                                                if ui.small_button("right").clicked() {
+                                                    split_with = Some((*id, true));
+                                                    ui.close();
+                                                }
+                                                if ui.small_button("below").clicked() {
+                                                    split_with = Some((*id, false));
+                                                    ui.close();
+                                                }
+                                            });
+                                        }
+                                    }
+                                    if in_split {
+                                        ui.separator();
+                                        if ui.button("Close split").clicked() {
+                                            unsplit = true;
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                                if is_ssh
+                                    && ui
+                                        .button("Containers")
+                                        .on_hover_text("Open a shell inside a Docker / Podman container or Kubernetes pod on this server")
+                                        .clicked()
+                                {
+                                    open_containers = true;
+                                }
+                                match recording {
+                                    Some(n) => {
+                                        if ui
+                                            .button(RichText::new(format!("■ Save macro ({n})")).color(c(theme.ansi[1])))
+                                            .on_hover_text("Stop recording and save the commands you ran as a snippet")
+                                            .clicked()
+                                        {
+                                            toggle_rec = true;
+                                        }
+                                    }
+                                    None => {
+                                        if ui
+                                            .button("Record")
+                                            .on_hover_text("Record the commands you run from now on into a reusable snippet (macro)")
+                                            .clicked()
+                                        {
+                                            toggle_rec = true;
+                                        }
+                                    }
                                 }
                                 if let Some(sh) = &tt.share {
                                 ui.colored_label(c(theme.ansi[1]), format!("● SHARING · {} viewer(s){}{}", sh.guests, if sh.allow_input { " · input ON" } else { "" }, if sh.rejected > 0 { format!(" · ⚠ {} replayed frame(s) blocked", sh.rejected) } else { String::new() }));
@@ -105,11 +210,12 @@ impl App {
                             });
                         });
                     if mobile {
-                        egui::Panel::bottom("mobile_keys").show(ui, |ui| {
+                        egui::Panel::bottom(("mobile_keys", tab_id)).show(ui, |ui| {
                             mobile_keys_bar(ui, &mut compose, &mut ctrl_armed, &mut mobile_bytes);
                         });
                     }
-                    let mut out = tt.term.show(ui, &theme, &settings, true);
+                    let mut out = tt.term.show(ui, &theme, &settings, focused);
+                    clicked = out.clicked;
                     out.input.append(&mut mobile_bytes);
                     if let Some(sel) = out.ask_agent.take() {
                         ask_selection = Some(sel);
@@ -140,6 +246,69 @@ impl App {
             if let Some(i) = stop_fwd {
                 tt.forwards.remove(i);
             }
+            if stop_reconnect {
+                tt.reconnect = None;
+            }
+        }
+        if let Some(side) = split_new {
+            self.active = idx;
+            self.split_new_session(side);
+        }
+        if let Some((other, side_by_side)) = split_with {
+            self.split = Some(Split {
+                a: tab_id,
+                b: other,
+                side_by_side,
+            });
+        }
+        if unsplit {
+            self.split = None;
+        }
+        if toggle_rec {
+            match self.recording.take() {
+                None => {
+                    self.recording = Some(vec![]);
+                    self.toast("Recording: the commands you run are being collected");
+                }
+                Some(lines) if lines.is_empty() => self.toast("Nothing was recorded"),
+                Some(lines) => {
+                    let n = self.lib.snippets.len() + 1;
+                    let count = lines.len();
+                    self.mutate(|l| {
+                        l.snippets.push(Snippet {
+                            id: new_id(),
+                            name: format!("Macro {n}"),
+                            command: lines.join("\n"),
+                            tags: vec!["macro".into()],
+                        })
+                    });
+                    self.show_snippets = true;
+                    self.toast(format!("Saved {count} command(s) as snippet \"Macro {n}\""));
+                }
+            }
+        }
+        if open_containers {
+            if let TabKind::Term(tt) = &self.tabs[idx].kind {
+                if let Some(conn) = tt.conn.clone() {
+                    self.containers = Some(ContainerPicker {
+                        host: tt.host.clone(),
+                        list: None,
+                    });
+                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                    self.rt.spawn(async move {
+                        let r = ssh::exec(&conn, sshield_core::containers::LIST_COMMAND)
+                            .await
+                            .map(|o| {
+                                sshield_core::containers::parse_list(&String::from_utf8_lossy(
+                                    &o.stdout,
+                                ))
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(UiMsg::Containers(r));
+                        ctx.request_repaint();
+                    });
+                }
+            }
         }
         if broadcast && !input_out.is_empty() {
             self.send_to_all(&input_out);
@@ -164,6 +333,11 @@ impl App {
             self.zoom_font(zoom);
         }
         if let Some(l) = submitted {
+            if let Some(rec) = &mut self.recording {
+                if !l.trim().is_empty() {
+                    rec.push(l.trim().to_string());
+                }
+            }
             self.mutate(|lib| lib.push_history(&l));
         }
         if let (Some(conn), Some(host)) = (open_sftp, sftp_host) {
@@ -181,11 +355,143 @@ impl App {
             let id = self.tabs[idx].id;
             let host = if let TabKind::Term(tt) = &mut self.tabs[idx].kind {
                 tt.state = TermState::Connecting;
+                // a manual reconnect starts the automatic back-off over
+                if tt.reconnect.is_some() {
+                    tt.reconnect = Some((Instant::now(), 0));
+                }
                 tt.host.clone()
             } else {
-                return;
+                return clicked;
             };
             self.start_connect(id, host, true);
+        }
+        clicked
+    }
+
+    /// Two terminals in one view. Clicking a pane gives it the keyboard.
+    pub(super) fn split_body(&mut self, ui: &mut egui::Ui, split: Split) {
+        let (Some(ia), Some(ib)) = (
+            self.tabs.iter().position(|t| t.id == split.a),
+            self.tabs.iter().position(|t| t.id == split.b),
+        ) else {
+            self.split = None;
+            return;
+        };
+        let full = ui.available_rect_before_wrap();
+        let gap = 2.0;
+        let (ra, rb) = if split.side_by_side {
+            let mid = full.center().x;
+            (
+                egui::Rect::from_min_max(full.min, egui::pos2(mid - gap / 2.0, full.max.y)),
+                egui::Rect::from_min_max(egui::pos2(mid + gap / 2.0, full.min.y), full.max),
+            )
+        } else {
+            let mid = full.center().y;
+            (
+                egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, mid - gap / 2.0)),
+                egui::Rect::from_min_max(egui::pos2(full.min.x, mid + gap / 2.0), full.max),
+            )
+        };
+        let accent = self.pal().accent;
+        let active_id = self.tabs[self.active].id;
+        let mut focus: Option<u64> = None;
+        for (rect, idx, id) in [(ra, ia, split.a), (rb, ib, split.b)] {
+            let focused = id == active_id;
+            let clicked = ui
+                .scope_builder(
+                    egui::UiBuilder::new().max_rect(rect).id_salt(("pane", id)),
+                    |ui| {
+                        ui.set_clip_rect(rect);
+                        self.terminal_body(ui, idx, focused)
+                    },
+                )
+                .inner;
+            if clicked && !focused {
+                focus = Some(id);
+            }
+            if focused {
+                // thin accent line marks the pane that has the keyboard
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 2.0)),
+                    0.0,
+                    accent,
+                );
+            }
+        }
+        ui.allocate_rect(full, egui::Sense::hover());
+        if let Some(id) = focus {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                self.active = i;
+            }
+        }
+    }
+
+    /// "Open a shell in a container" picker.
+    pub(super) fn containers_window(&mut self, ctx: &egui::Context) {
+        use sshield_core::containers::{shell_command, Runtime};
+        let Some(picker) = &self.containers else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen: Option<Host> = None;
+        let pal = self.pal();
+        egui::Window::new(format!("Containers on {}", picker.host.label))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ctx, |ui| match &picker.list {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Looking for Docker, Podman and Kubernetes…");
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(pal.danger, e);
+                }
+                Some(Ok(list)) if list.is_empty() => {
+                    ui.label("No running containers or pods were found (or your user may not have permission to list them).");
+                }
+                Some(Ok(list)) => {
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for c in list {
+                            ui.horizontal(|ui| {
+                                let kind = match c.runtime {
+                                    Runtime::Docker => "docker",
+                                    Runtime::Podman => "podman",
+                                    Runtime::Kubernetes => "k8s",
+                                };
+                                ui::chip(ui, kind, pal.accent, pal.accent_soft);
+                                let name = if c.namespace.is_empty() {
+                                    c.name.clone()
+                                } else {
+                                    format!("{}/{}", c.namespace, c.name)
+                                };
+                                ui.label(RichText::new(&name).strong());
+                                ui.label(RichText::new(format!("{} {}", c.image, c.status)).color(pal.muted));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if let Some(cmd) = shell_command(c) {
+                                        if ui.button("Open shell").clicked() {
+                                            let mut h = picker.host.clone();
+                                            h.label = format!("{name} @ {}", picker.host.label);
+                                            h.startup = vec![cmd];
+                                            h.tmux_session.clear();
+                                            h.auto_reconnect = false;
+                                            h.forwards.clear();
+                                            chosen = Some(h);
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+        if let Some(h) = chosen {
+            self.containers = None;
+            self.open_host(h);
+        } else if !open {
+            self.containers = None;
         }
     }
 

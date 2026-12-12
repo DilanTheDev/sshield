@@ -176,12 +176,17 @@ async fn real_openssh_server() {
         .await
         .expect("plain host key");
     conn.disconnect().await;
-    assert!(std::fs::read_to_string(&kh).unwrap().contains("ssh-ed25519"));
+    assert!(std::fs::read_to_string(&kh)
+        .unwrap()
+        .contains("ssh-ed25519"));
     std::fs::remove_file(&kh).unwrap();
     // a CA for some other host changes nothing
     let ca_pub = std::fs::read_to_string(dir.join("host_ca.pub")).unwrap();
     add_cert_authority(&kh, "*.example.com", &ca_pub).unwrap();
-    assert!(connector(&kh, ids.clone()).connect(&host, &[]).await.is_ok());
+    assert!(connector(&kh, ids.clone())
+        .connect(&host, &[])
+        .await
+        .is_ok());
     std::fs::remove_file(&kh).unwrap();
     add_cert_authority(&kh, "*.example.com", &ca_pub).unwrap();
     // the wrong CA for this host does not help either
@@ -226,7 +231,12 @@ async fn real_openssh_server() {
     ));
 
     // --- password from a command (server has passwords off, so we only check the plumbing)
-    assert_eq!(password_from_command("echo s3cret; echo ignored").await.unwrap(), "s3cret");
+    assert_eq!(
+        password_from_command("echo s3cret; echo ignored")
+            .await
+            .unwrap(),
+        "s3cret"
+    );
     assert!(password_from_command("exit 3").await.is_err());
     assert!(password_from_command("true").await.is_err());
 
@@ -276,7 +286,10 @@ async fn real_openssh_server() {
             .send(ShellCmd::Input(b"ssh-add -l; echo FWD-$((1+1))\n".to_vec()))
             .unwrap();
         let out = read_until(&mut sh, "FWD-2", 15).await;
-        assert!(out.contains("ED25519"), "system agent not forwarded:\n{out}");
+        assert!(
+            out.contains("ED25519"),
+            "system agent not forwarded:\n{out}"
+        );
         conn2.disconnect().await;
         conn.disconnect().await;
         let _ = agent.kill();
@@ -289,28 +302,39 @@ async fn real_openssh_server() {
         let conn = connector(&kh, ids.clone()).connect(&h, &[]).await.unwrap();
         let mut sh = open_shell(&conn, &h, 100, 30).await.unwrap();
         sh.tx
-            .send(ShellCmd::Input(b"ssh-add -l; echo VAULT-$((1+1))\n".to_vec()))
+            .send(ShellCmd::Input(
+                b"ssh-add -l; echo VAULT-$((1+1))\n".to_vec(),
+            ))
             .unwrap();
         let out = read_until(&mut sh, "VAULT-2", 15).await;
-        assert_eq!(out.matches("ED25519").count(), 2, "expected both keychain keys:\n{out}");
+        assert_eq!(
+            out.matches("ED25519").count(),
+            2,
+            "expected both keychain keys:\n{out}"
+        );
         conn.disconnect().await;
 
         // forwarding is refused unless the host turned it on
-        let conn = connector(&kh, ids.clone()).connect(&host, &[]).await.unwrap();
+        let conn = connector(&kh, ids.clone())
+            .connect(&host, &[])
+            .await
+            .unwrap();
         let mut sh = open_shell(&conn, &host, 100, 30).await.unwrap();
         sh.tx
             .send(ShellCmd::Input(b"ssh-add -l; echo OFF-$((1+1))\n".to_vec()))
             .unwrap();
         let out = read_until(&mut sh, "OFF-2", 15).await;
-        assert!(!out.contains("ED25519"), "agent leaked without forward_agent:\n{out}");
+        assert!(
+            !out.contains("ED25519"),
+            "agent leaked without forward_agent:\n{out}"
+        );
         conn.disconnect().await;
     } else {
         eprintln!("skipped agent checks: ssh-agent / ssh-add not available");
     }
 
     // --- X11 forwarding (needs a local display, xauth on the server side and xdpyinfo)
-    if std::env::var("DISPLAY").is_ok() && which("xdpyinfo").is_some() && which("xauth").is_some()
-    {
+    if std::env::var("DISPLAY").is_ok() && which("xdpyinfo").is_some() && which("xauth").is_some() {
         let mut h = host.clone();
         h.forward_x11 = true;
         let conn = connector(&kh, ids.clone()).connect(&h, &[]).await.unwrap();
@@ -318,12 +342,16 @@ async fn real_openssh_server() {
         let mut sh = open_shell(&conn, &h, 100, 30).await.unwrap();
         sh.tx
             .send(ShellCmd::Input(
-                b"echo D=$DISPLAY; xdpyinfo | grep -c 'vendor string'; echo X11-$((1+1))\n".to_vec(),
+                b"echo D=$DISPLAY; xdpyinfo | grep -c 'vendor string'; echo X11-$((1+1))\n"
+                    .to_vec(),
             ))
             .unwrap();
         let out = read_until(&mut sh, "X11-2", 20).await;
         assert!(out.contains("D=localhost:"), "no forwarded display:\n{out}");
-        assert!(out.contains("\n1\r") || out.contains("\r\n1\r\n"), "xdpyinfo failed:\n{out}");
+        assert!(
+            out.contains("\n1\r") || out.contains("\r\n1\r\n"),
+            "xdpyinfo failed:\n{out}"
+        );
         conn.disconnect().await;
     } else {
         eprintln!("skipped X11 check: no DISPLAY / xdpyinfo / xauth");
@@ -338,7 +366,9 @@ async fn real_openssh_server() {
         let conn = connector(&kh, ids.clone()).connect(&h, &[]).await.unwrap();
         let mut sh = open_shell(&conn, &h, 100, 30).await.unwrap();
         sh.tx
-            .send(ShellCmd::Input(b"export KEEP=survived-$((20+3))\n".to_vec()))
+            .send(ShellCmd::Input(
+                b"export KEEP=survived-$((20+3))\n".to_vec(),
+            ))
             .unwrap();
         tokio::time::sleep(Duration::from_millis(1500)).await;
         conn.disconnect().await; // connection drops, tmux keeps the shell
@@ -362,7 +392,11 @@ fn host_patterns() {
     assert!(host_pattern_matches("*", "a.example.com", 22));
     assert!(host_pattern_matches("*.example.com", "a.example.com", 22));
     assert!(!host_pattern_matches("*.example.com", "example.org", 22));
-    assert!(!host_pattern_matches("*.example.com,!bad.example.com", "bad.example.com", 22));
+    assert!(!host_pattern_matches(
+        "*.example.com,!bad.example.com",
+        "bad.example.com",
+        22
+    ));
     assert!(host_pattern_matches("[10.0.0.1]:2222", "10.0.0.1", 2222));
     assert!(!host_pattern_matches("10.0.0.1", "10.0.0.1", 2222));
     assert!(host_pattern_matches("*", "10.0.0.1", 2222));

@@ -32,7 +32,10 @@ impl X11 {
     }
 
     pub fn fake_cookie_hex(&self) -> String {
-        self.fake_cookie.iter().map(|b| format!("{b:02x}")).collect()
+        self.fake_cookie
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 }
 
@@ -148,11 +151,7 @@ pub fn rewrite_setup(setup: &[u8], fake: &[u8], real: Option<&[u8]>) -> Option<V
     let data = setup.get(12 + pad4(nlen)..12 + pad4(nlen) + dlen)?;
     // constant-time-ish comparison of the cookie
     let same = data.len() == fake.len()
-        && data
-            .iter()
-            .zip(fake)
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
+        && data.iter().zip(fake).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
     if name != COOKIE_PROTO.as_bytes() || !same {
         return None;
     }
@@ -205,7 +204,9 @@ where
                 tokio::io::copy_bidirectional(&mut chan, &mut s).await?;
             }
             #[cfg(not(unix))]
-            return Err(bad("unix display sockets are not available on this platform"));
+            return Err(bad(
+                "unix display sockets are not available on this platform",
+            ));
         }
     }
     Ok(())

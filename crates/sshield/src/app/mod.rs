@@ -40,7 +40,8 @@ use terminal_ui::compose_to_bytes;
 // ------------------------------------------------------------ messaging
 
 pub struct SessionReady {
-    conn: Arc<Connection>,
+    /// None for Telnet and serial sessions.
+    conn: Option<Arc<Connection>>,
     shell: Option<(UnboundedSender<ShellCmd>, Receiver<ShellEvent>)>,
     forwards: Vec<ForwardHandle>,
     warnings: Vec<String>,
@@ -97,6 +98,7 @@ enum UiMsg {
     ShareJoined(Result<share::Connection, String>),
     /// Installer launched (Ok) or failed.
     InstallStarted(Result<(), String>),
+    Containers(Result<Vec<sshield_core::containers::Container>, String>),
 }
 
 struct UiInteractor {
@@ -179,6 +181,8 @@ struct TermTab {
     warnings: Vec<String>,
     started: Instant,
     via: String,
+    /// Pending automatic reconnect: (when, attempt number).
+    reconnect: Option<(Instant, u32)>,
 }
 
 enum SftpState {
@@ -221,10 +225,24 @@ struct HostEditor {
     vpn_choice: usize,
     theme: String,
     error: String,
+    /// 0 = SSH, 1 = Telnet, 2 = Serial
+    proto: usize,
+    serial_device: String,
+    serial_baud: u32,
+    pw_command: String,
 }
 
 impl HostEditor {
     fn new(host: Host, is_new: bool) -> Self {
+        let (proto, serial_device, serial_baud) = match &host.protocol {
+            Protocol::Ssh => (0, String::new(), 115_200),
+            Protocol::Telnet => (1, String::new(), 115_200),
+            Protocol::Serial { device, baud } => (2, device.clone(), *baud),
+        };
+        let pw_command = match &host.auth {
+            Auth::Command { command } => command.clone(),
+            _ => String::new(),
+        };
         let (auth_kind, password, identity, keyfile, keypass) = match &host.auth {
             Auth::Prompt => (
                 0,
@@ -247,6 +265,20 @@ impl HostEditor {
                 String::new(),
                 path.clone(),
                 passphrase.clone().unwrap_or_default(),
+            ),
+            Auth::Agent => (
+                4,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            Auth::Command { .. } => (
+                5,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
             ),
         };
         HostEditor {
@@ -272,13 +304,36 @@ impl HostEditor {
             host,
             is_new,
             error: String::new(),
+            proto,
+            serial_device,
+            serial_baud,
+            pw_command,
         }
     }
 
     fn build(&self) -> Result<Host, String> {
         let mut h = self.host.clone();
+        h.protocol = match self.proto {
+            1 => Protocol::Telnet,
+            2 => {
+                let device = self.serial_device.trim().to_string();
+                if device.is_empty() {
+                    return Err("Pick or type a serial device (e.g. COM3 or /dev/ttyUSB0)".into());
+                }
+                // serial entries have no network address; keep one for labels and search
+                h.hostname = device.clone();
+                Protocol::Serial {
+                    device,
+                    baud: self.serial_baud.max(50),
+                }
+            }
+            _ => Protocol::Ssh,
+        };
         if h.hostname.trim().is_empty() {
             return Err("Hostname is required".into());
+        }
+        if !h.tmux_session.is_empty() && h.tmux_command().is_none() {
+            return Err("tmux session names may only use letters, digits, - and _".into());
         }
         if h.label.trim().is_empty() {
             h.label = h.hostname.clone();
@@ -296,6 +351,11 @@ impl HostEditor {
                 passphrase: (!self.keypass.is_empty()).then(|| self.keypass.clone()),
             },
             3 => return Err("Key file path is required".into()),
+            4 => Auth::Agent,
+            5 if !self.pw_command.trim().is_empty() => Auth::Command {
+                command: self.pw_command.trim().into(),
+            },
+            5 => return Err("Enter the command that prints the password".into()),
             _ => Auth::Prompt,
         };
         h.tags = self
@@ -460,6 +520,31 @@ pub struct App {
     new_highlight: (String, u32),
     confirm_delete: Option<Id>,
     sel_identity: Option<Id>,
+    cert_in: String,
+    ca_pattern_in: String,
+    ca_key_in: String,
+    ca_error: String,
+    /// Two terminal tabs shown side by side (or stacked).
+    split: Option<Split>,
+    /// Commands being recorded into a macro (None = not recording).
+    recording: Option<Vec<String>>,
+    containers: Option<ContainerPicker>,
+    tailscale: Option<Result<Vec<Host>, String>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Split {
+    a: u64,
+    b: u64,
+    /// true = side by side, false = stacked
+    side_by_side: bool,
+}
+
+/// "Open a shell in a container" dialog for the host of one terminal tab.
+struct ContainerPicker {
+    host: Host,
+    /// None while loading.
+    list: Option<Result<Vec<sshield_core::containers::Container>, String>>,
 }
 
 fn now() -> u64 {
@@ -552,6 +637,14 @@ impl App {
             new_highlight: (String::new(), 0xe0af68),
             confirm_delete: None,
             sel_identity: None,
+            cert_in: String::new(),
+            ca_pattern_in: String::new(),
+            ca_key_in: String::new(),
+            ca_error: String::new(),
+            split: None,
+            recording: None,
+            containers: None,
+            tailscale: None,
         }
     }
 
@@ -781,6 +874,11 @@ impl App {
                     }
                 }
                 UiMsg::Session { tab, res } => self.on_session(tab, res),
+                UiMsg::Containers(r) => {
+                    if let Some(c) = &mut self.containers {
+                        c.list = Some(r);
+                    }
+                }
                 UiMsg::Sync(m) => self.on_sync(m),
                 UiMsg::ShareStarted(tab, link, res) => match res {
                     Ok(conn) => {
@@ -870,6 +968,7 @@ impl eframe::App for App {
             return;
         }
         self.pump_terminals();
+        self.run_reconnects();
         self.run_due_schedules();
         self.shortcuts(&ctx);
         // Narrow windows (phones): the sidebar becomes a full-width menu opened from a top bar.
@@ -1007,6 +1106,14 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&k(Modifiers::COMMAND, Key::Num0))) {
             self.mutate(|l| l.settings.font_size = 14.0);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&k(Modifiers::COMMAND | Modifiers::SHIFT, Key::D)))
+        {
+            self.split_new_session(true);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&k(Modifiers::COMMAND | Modifiers::SHIFT, Key::E)))
+        {
+            self.split_new_session(false);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&k(Modifiers::COMMAND, Key::K))) {
             self.palette = Some(String::new());

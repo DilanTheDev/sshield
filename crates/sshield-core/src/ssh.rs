@@ -155,7 +155,9 @@ pub fn add_cert_authority(
 ) -> std::result::Result<CertAuthority, String> {
     let patterns = patterns.trim();
     if patterns.is_empty() || patterns.contains(char::is_whitespace) {
-        return Err("host pattern must not be empty or contain spaces (use * for all hosts)".into());
+        return Err(
+            "host pattern must not be empty or contain spaces (use * for all hosts)".into(),
+        );
     }
     let parsed = keys::PublicKey::from_openssh(key.trim())
         .map_err(|e| format!("not an OpenSSH public key: {e}"))?;
@@ -720,9 +722,10 @@ impl Connector {
         let key = keys::decode_secret_key(&ident.private_key, ident.passphrase.as_deref())
             .map_err(|e| msg(format!("cannot read key '{}': {e}", ident.name)))?;
         let cert = match ident.certificate.as_deref().map(str::trim) {
-            Some(c) if !c.is_empty() => Some(parse_user_certificate(c, &key).map_err(|e| {
-                msg(format!("certificate of key '{}': {e}", ident.name))
-            })?),
+            Some(c) if !c.is_empty() => Some(
+                parse_user_certificate(c, &key)
+                    .map_err(|e| msg(format!("certificate of key '{}': {e}", ident.name)))?,
+            ),
             _ => None,
         };
         Ok((key, cert))
@@ -994,7 +997,13 @@ pub async fn open_shell(conn: &Connection, host: &Host, cols: u32, rows: u32) ->
     }
     if let Some(x) = &conn.x11 {
         let _ = ch
-            .request_x11(false, false, crate::x11::COOKIE_PROTO, x.fake_cookie_hex(), 0)
+            .request_x11(
+                false,
+                false,
+                crate::x11::COOKIE_PROTO,
+                x.fake_cookie_hex(),
+                0,
+            )
             .await;
     }
     ch.request_shell(true).await?;
