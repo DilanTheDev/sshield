@@ -8,7 +8,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Schedules").open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new("Schedules").open(&mut open).collapsible(false).default_width(600.0).default_pos([260.0, 70.0]).show(ctx, |ui| {
             ui.small("Runs a command on a host at a set time. sshield must be open and unlocked; hosts that ask for a password each time will prompt.");
             let mut remove: Option<usize> = None;
             let mut toggle: Option<usize> = None;
@@ -24,10 +24,10 @@ impl App {
                         if s.repeat_secs > 0 {
                             ui.label(format!("every {}", fmt_dur(Duration::from_secs(s.repeat_secs))));
                         }
-                        if ui.small_button(if s.enabled { "Pause" } else { "Enable" }).clicked() {
+                        if ui.button(if s.enabled { "Pause" } else { "Enable" }).clicked() {
                             toggle = Some(i);
                         }
-                        if ui.small_button("✕").clicked() {
+                        if ui.button("✕").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -107,23 +107,26 @@ impl App {
         let mut run: Option<(String, bool)> = None;
         let mut delete: Option<Id> = None;
         let mut add = false;
-        egui::Window::new("Snippets").open(&mut open).default_width(420.0).show(ctx, |ui| {
+        egui::Window::new("Snippets").open(&mut open).collapsible(false).default_width(560.0).default_pos([260.0, 70.0]).show(ctx, |ui| {
             ui.small("Reusable commands. “Run” types into the active terminal; “All” sends to every open terminal (multi-exec).");
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 for s in &self.lib.snippets {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&s.name).strong());
-                        ui.label(RichText::new(&s.command).monospace().weak());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Delete").clicked() {
+                            if ui.button("Delete").clicked() {
                                 delete = Some(s.id.clone());
                             }
-                            if ui.small_button("All").clicked() {
+                            if ui.button("All").clicked() {
                                 run = Some((s.command.clone(), true));
                             }
-                            if ui.small_button("Run").clicked() {
+                            if ui.button("Run").clicked() {
                                 run = Some((s.command.clone(), false));
                             }
+                            // what is left of the row goes to the name and the command
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.label(RichText::new(&s.name).strong());
+                                ui.add(egui::Label::new(RichText::new(&s.command).monospace().weak()).truncate());
+                            });
                         });
                     });
                 }

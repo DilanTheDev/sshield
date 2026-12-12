@@ -196,10 +196,10 @@ impl App {
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("✕").on_hover_text("Close (Ctrl+Shift+A)").clicked() {
+                        if ui.button("✕").on_hover_text("Close (Ctrl+Shift+A)").clicked() {
                             close = true;
                         }
-                        if ui.small_button("New chat").clicked() {
+                        if ui.button("New chat").clicked() {
                             new_chat = true;
                         }
                     });
@@ -216,7 +216,7 @@ impl App {
                     Some(None) => {
                         ui.colored_label(c(theme.ansi[1]), format!("`{}` was not found on this PC.", self.agent.provider.bin()));
                         ui.small(self.agent.provider.install_hint());
-                        if ui.small_button("Check again").clicked() {
+                        if ui.button("Check again").clicked() {
                             recheck = true;
                         }
                     }
@@ -231,7 +231,7 @@ impl App {
                     ui.add_enabled(in_term, egui::Checkbox::new(&mut self.agent.ctx_screen, "Attach terminal screen to every message"))
                         .on_hover_text("Off by default: anything visible in the terminal (including secrets) would be sent to the AI provider with each message.");
                     if let Some(sel) = self.agent.selection.clone() {
-                        if ui.small_button(format!("Selection ({} chars) ✕", sel.chars().count())).clicked() {
+                        if ui.button(format!("Selection ({} chars) ✕", sel.chars().count())).clicked() {
                             self.agent.selection = None;
                         }
                     }
@@ -244,7 +244,7 @@ impl App {
                             ("What went wrong?", "Something failed in my terminal. What went wrong and how do I fix it?"),
                             ("Next command?", "Based on my terminal, what command should I run next?"),
                         ] {
-                            if ui.small_button(label).on_hover_text("Sends the visible terminal screen with this question").clicked() {
+                            if ui.button(label).on_hover_text("Sends the visible terminal screen with this question").clicked() {
                                 send = Some((q.to_string(), true));
                             }
                         }
@@ -268,7 +268,7 @@ impl App {
                             .id(id)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Ask about this terminal…  Enter sends, Shift+Enter adds a line"),
+                            .hint_text("Ask about this terminal…"),
                     );
                     if self.agent.focus_input {
                         te.request_focus();
@@ -323,13 +323,13 @@ impl App {
                                                 ui.add(egui::Label::new(RichText::new(code).monospace()).selectable(true));
                                                 if !streaming || bi + 1 < blocks.len() {
                                                     ui.horizontal(|ui| {
-                                                        if ui.small_button("Insert").on_hover_text("Type it at the prompt without pressing Enter").clicked() {
+                                                        if ui.button("Insert").on_hover_text("Type it at the prompt without pressing Enter").clicked() {
                                                             to_term.push((code.clone(), false));
                                                         }
-                                                        if ui.small_button("Run").on_hover_text("Type it and press Enter in the active terminal").clicked() {
+                                                        if ui.button("Run").on_hover_text("Type it and press Enter in the active terminal").clicked() {
                                                             to_term.push((code.clone(), true));
                                                         }
-                                                        if ui.small_button("Copy").clicked() {
+                                                        if ui.button("Copy").clicked() {
                                                             ui.ctx().copy_text(code.clone());
                                                         }
                                                     });

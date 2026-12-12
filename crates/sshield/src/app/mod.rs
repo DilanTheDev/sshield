@@ -2,6 +2,7 @@ use crate::agent;
 use crate::sftp_view::SftpTab;
 use crate::term::TermView;
 use crate::theme::{self, c, Theme};
+use crate::ui;
 use eframe::egui::{self, Align, Layout, RichText};
 use futures::future::BoxFuture;
 use sshield_core::forward::{self, ForwardHandle};
@@ -45,12 +46,13 @@ pub struct SessionReady {
     warnings: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum HomeView {
     Hosts,
     Keychain,
     History,
     Tunnels,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -420,12 +422,14 @@ pub struct App {
     search: String,
     quick: String,
     editor: Option<HostEditor>,
-    show_settings: bool,
     settings_tab: SettingsTab,
     show_snippets: bool,
     show_schedules: bool,
     show_agent: bool,
     home_view: HomeView,
+    /// Narrow layout only: whether the full-width menu is showing.
+    nav_open: bool,
+    nav_width: f32,
     history_q: String,
     compose: String,
     ctrl_armed: bool,
@@ -511,12 +515,13 @@ impl App {
             search: String::new(),
             quick: String::new(),
             editor: None,
-            show_settings: false,
             settings_tab: SettingsTab::General,
             show_snippets: false,
             show_schedules: false,
             show_agent: false,
             home_view: HomeView::Hosts,
+            nav_open: false,
+            nav_width: ui::SIDEBAR_W,
             history_q: String::new(),
             compose: String::new(),
             ctrl_armed: false,
@@ -548,6 +553,11 @@ impl App {
             confirm_delete: None,
             sel_identity: None,
         }
+    }
+
+    /// Design-system colours for the current theme.
+    fn pal(&self) -> ui::Palette {
+        ui::palette(&self.theme, self.lib.settings.accent)
     }
 
     fn vault_path(&self) -> PathBuf {
@@ -710,7 +720,6 @@ impl App {
         self.lib = Library::default();
         self.pw.clear();
         self.pw2.clear();
-        self.show_settings = false;
         self.editor = None;
         self.sync = SyncConfig::default();
         self.sync_conflict = None;
@@ -863,9 +872,67 @@ impl eframe::App for App {
         self.pump_terminals();
         self.run_due_schedules();
         self.shortcuts(&ctx);
-        self.top_bar(ui);
-        self.status_bar(ui);
-        self.agent_panel(ui);
+        // Narrow windows (phones): the sidebar becomes a full-width menu opened from a top bar.
+        let narrow = ctx.content_rect().width() < 720.0
+            || std::env::var_os("SSHIELD_FORCE_NARROW").is_some();
+        if !narrow {
+            self.nav_width = ui::SIDEBAR_W;
+            self.top_bar(ui);
+            self.status_bar(ui);
+            self.agent_panel(ui);
+        } else if self.nav_open {
+            let before = (
+                self.active,
+                self.home_view,
+                self.show_snippets,
+                self.show_schedules,
+                self.show_agent,
+                self.palette.is_some(),
+            );
+            self.nav_width = ctx.content_rect().width();
+            self.top_bar(ui);
+            let after = (
+                self.active,
+                self.home_view,
+                self.show_snippets,
+                self.show_schedules,
+                self.show_agent,
+                self.palette.is_some(),
+            );
+            if before != after {
+                self.nav_open = false;
+            }
+        } else {
+            let p = self.pal();
+            egui::Panel::top("narrow_bar")
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.chrome)
+                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                )
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("☰  Menu").clicked() {
+                            self.nav_open = true;
+                        }
+                        let title = self
+                            .tabs
+                            .get(self.active)
+                            .map(|t| t.title.clone())
+                            .unwrap_or_default();
+                        ui.label(
+                            RichText::new(if self.active == 0 {
+                                "sshield".to_string()
+                            } else {
+                                title
+                            })
+                            .strong(),
+                        );
+                    });
+                });
+            self.agent_panel(ui);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(c(self.theme.bg)))
             .show(ui, |ui| self.tab_body(ui));
