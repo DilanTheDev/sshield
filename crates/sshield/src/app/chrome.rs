@@ -234,6 +234,18 @@ impl App {
                         self.vpn_chip(ui);
                     });
                     ui.add_space(6.0);
+                    if let Some(label) = self.update_button_label() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            if ui
+                                .add_enabled(!self.installing, ui::primary(&p, &label))
+                                .clicked()
+                            {
+                                self.install_update();
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
 
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -340,21 +352,6 @@ impl App {
                         ui.label(small("Vault encrypted".into()));
                         if !self.sync_status.is_empty() && self.sync.enabled() {
                             ui.label(small(self.sync_status.clone()));
-                        }
-                        if let Some(rel) = self.update.clone() {
-                            let label = if self.installing {
-                                "Updating…".to_string()
-                            } else if cfg!(windows) && rel.installer_url.is_some() {
-                                format!("Install v{} and restart", rel.version)
-                            } else {
-                                format!("Download v{}", rel.version)
-                            };
-                            if ui
-                                .add_enabled(!self.installing, ui::primary(&p, &label).small())
-                                .clicked()
-                            {
-                                self.install_update();
-                            }
                         }
                     });
                 });
