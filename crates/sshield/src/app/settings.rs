@@ -48,8 +48,37 @@ impl App {
                         ui.label(RichText::new(format!("Data directory: {}", self.data_dir.display())).color(p.muted));
                         ui.add_space(8.0);
                         ui.checkbox(&mut self.lib.settings.check_updates, "Check for updates at startup");
-                        if ui.button("Check for updates now").clicked() {
-                            self.check_update(true);
+                        let checking = self.update_status == UpdateStatus::Checking;
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(!checking, egui::Button::new("Check for updates now")).clicked() {
+                                self.check_update(true);
+                            }
+                            if checking {
+                                ui.spinner();
+                            }
+                        });
+                        ui.add_space(4.0);
+                        match self.update_status.clone() {
+                            UpdateStatus::Idle => {}
+                            UpdateStatus::Checking => {
+                                ui.label(RichText::new("Checking GitHub for a newer version…").color(p.muted));
+                            }
+                            UpdateStatus::UpToDate => {
+                                ui.label(RichText::new(format!("You are on the latest version ({}).", env!("CARGO_PKG_VERSION"))).color(p.muted));
+                            }
+                            UpdateStatus::Failed(e) => {
+                                ui.label(RichText::new(format!("Update check failed: {e}")).color(p.danger));
+                                ui.hyperlink_to("Open the downloads page", crate::update::RELEASES_PAGE);
+                            }
+                            UpdateStatus::Available => {
+                                if let (Some(rel), Some(label)) = (self.update.clone(), self.update_button_label()) {
+                                    ui.label(RichText::new(format!("Version {} is available.", rel.version)).strong());
+                                    ui.add_space(2.0);
+                                    if ui.add_enabled(!self.installing, ui::primary(&p, &label)).clicked() {
+                                        self.install_update();
+                                    }
+                                }
+                            }
                         }
                     }
                 }

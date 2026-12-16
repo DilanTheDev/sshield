@@ -209,6 +209,15 @@ struct Tab {
     kind: TabKind,
 }
 
+#[derive(Clone, PartialEq)]
+enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Failed(String),
+}
+
 // -------------------------------------------------------------- editors
 
 struct HostEditor {
@@ -470,6 +479,8 @@ pub struct App {
     pending: VecDeque<Pending>,
     toasts: Vec<(String, Instant)>,
     update: Option<crate::update::Release>,
+    /// What the last update check found, shown in Settings → About.
+    update_status: UpdateStatus,
     installing: bool,
     sync: SyncConfig,
     sync_busy: bool,
@@ -588,6 +599,7 @@ impl App {
             pending: VecDeque::new(),
             toasts: vec![],
             update: None,
+            update_status: UpdateStatus::Idle,
             installing: false,
             sync: SyncConfig::default(),
             sync_busy: false,
@@ -757,12 +769,28 @@ impl App {
 
     // ------------------------------------------------------------ vault
 
-    fn check_update(&self, manual: bool) {
+    fn check_update(&mut self, manual: bool) {
+        if self.update_status == UpdateStatus::Checking {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         self.rt.spawn_blocking(move || {
             let _ = tx.send(UiMsg::Update(crate::update::check(), manual));
             ctx.request_repaint();
         });
+    }
+
+    /// Text for the install button, shared by the sidebar, status bar and About page.
+    fn update_button_label(&self) -> Option<String> {
+        let rel = self.update.as_ref()?;
+        Some(if self.installing {
+            "Downloading update…".to_string()
+        } else if cfg!(windows) && rel.installer_url.is_some() {
+            format!("Install v{} and restart", rel.version)
+        } else {
+            format!("Download v{}", rel.version)
+        })
     }
 
     fn install_update(&mut self) {
@@ -837,10 +865,23 @@ impl App {
                 }),
                 UiMsg::Toast(s) => self.toast(s),
                 UiMsg::Update(r, manual) => match r {
-                    Ok(Some(rel)) => self.update = Some(rel),
-                    Ok(None) if manual => self.toast("sshield is up to date"),
-                    Err(e) if manual => self.toast(format!("Update check failed: {e}")),
-                    _ => {}
+                    Ok(Some(rel)) => {
+                        self.toast(format!("Update available: v{}", rel.version));
+                        self.update_status = UpdateStatus::Available;
+                        self.update = Some(rel);
+                    }
+                    Ok(None) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                        if manual {
+                            self.toast("sshield is up to date");
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            self.toast(format!("Update check failed: {e}"));
+                        }
+                        self.update_status = UpdateStatus::Failed(e);
+                    }
                 },
                 UiMsg::InstallStarted(r) => match r {
                     // the installer replaces our exe, so quit and let it relaunch us

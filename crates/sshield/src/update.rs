@@ -12,9 +12,9 @@ pub struct Release {
     pub installer_url: Option<String>,
 }
 
-fn agent() -> ureq::Agent {
+fn agent(timeout_secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(300)))
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
         .user_agent(concat!("sshield/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
@@ -58,8 +58,13 @@ fn release_from_json(v: &serde_json::Value, current: &str) -> Option<Release> {
 
 /// Blocking: returns Some(release) when a newer version is published.
 pub fn check() -> Result<Option<Release>, String> {
-    let body = agent()
-        .get(LATEST)
+    // Debug builds can point the check at a local test server; release builds only ask GitHub.
+    #[cfg(debug_assertions)]
+    let url = std::env::var("SSHIELD_UPDATE_URL").unwrap_or_else(|_| LATEST.to_string());
+    #[cfg(not(debug_assertions))]
+    let url = LATEST.to_string();
+    let body = agent(20)
+        .get(&url)
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| e.to_string())?
@@ -77,7 +82,7 @@ pub fn download_and_run(url: &str) -> Result<(), String> {
         return Err("refusing to download from an unexpected host".into());
     }
     let mut buf = Vec::new();
-    agent()
+    agent(300)
         .get(url)
         .call()
         .map_err(|e| e.to_string())?
