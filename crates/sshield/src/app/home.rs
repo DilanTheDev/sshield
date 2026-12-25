@@ -616,9 +616,13 @@ impl App {
                                 match ed.auth_kind {
                                     1 => {
                                         ui.label("Password");
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut ed.password)
-                                                .password(true),
+                                        ui::secret_field(
+                                            ui,
+                                            &mut ed.password,
+                                            &mut ed.reveal,
+                                            "",
+                                            220.0,
+                                            true,
                                         );
                                         ui.end_row();
                                     }
@@ -648,9 +652,13 @@ impl App {
                                         ui.text_edit_singleline(&mut ed.keyfile);
                                         ui.end_row();
                                         ui.label("Passphrase");
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut ed.keypass)
-                                                .password(true),
+                                        ui::secret_field(
+                                            ui,
+                                            &mut ed.keypass,
+                                            &mut ed.reveal,
+                                            "",
+                                            220.0,
+                                            true,
                                         );
                                         ui.end_row();
                                     }

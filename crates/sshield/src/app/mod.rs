@@ -222,6 +222,8 @@ enum UpdateStatus {
 
 struct HostEditor {
     host: Host,
+    /// Show the saved password / passphrase in clear text (off whenever the editor opens).
+    reveal: bool,
     is_new: bool,
     auth_kind: usize,
     password: String,
@@ -291,6 +293,7 @@ impl HostEditor {
             ),
         };
         HostEditor {
+            reveal: false,
             auth_kind,
             password,
             identity,

@@ -343,6 +343,54 @@ pub fn empty_state(ui: &mut egui::Ui, p: &Palette, title: &str, body: &str) {
     });
 }
 
+/// A password box with a Show / Hide toggle (and optionally Copy), like Termius' eye button.
+/// `reveal` is the caller's state, so it resets when the form it belongs to is closed.
+pub fn secret_field(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    reveal: &mut bool,
+    hint: &str,
+    width: f32,
+    copy: bool,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*reveal)
+                .hint_text(hint.to_owned())
+                .desired_width(width),
+        );
+        if ui
+            .button(if *reveal { "Hide" } else { "Show" })
+            .on_hover_text("Show or hide what is typed here")
+            .clicked()
+        {
+            *reveal = !*reveal;
+        }
+        if copy && !value.is_empty() && ui.button("Copy").clicked() {
+            ui.ctx().copy_text(value.clone());
+        }
+        r
+    })
+    .inner
+}
+
+/// [`secret_field`] for one-off boxes: the toggle is remembered by egui under `salt`.
+pub fn secret_field_mem(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    salt: &str,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    let id = egui::Id::unique(("secret_reveal", salt));
+    let mut reveal = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let r = secret_field(ui, value, &mut reveal, hint, width, false);
+    // an emptied box (submitted, cancelled) starts hidden again
+    ui.data_mut(|d| d.insert_temp(id, reveal && !value.is_empty()));
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

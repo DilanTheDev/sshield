@@ -19,17 +19,21 @@ impl App {
                         });
                         ui.add_space(16.0);
                         let mut submit = false;
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.pw).password(true).hint_text("Master password").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+                        let reveal_id = egui::Id::unique("lock_reveal");
+                        let mut reveal = !self.pw.is_empty() && ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.pw).password(!reveal).hint_text("Master password").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
                         if exists {
                             submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if ui.memory(|m| m.focused().is_none()) {
                                 r.request_focus();
                             }
                         } else {
-                            let r2 = ui.add(egui::TextEdit::singleline(&mut self.pw2).password(true).hint_text("Repeat master password").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+                            let r2 = ui.add(egui::TextEdit::singleline(&mut self.pw2).password(!reveal).hint_text("Repeat master password").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
                             submit |= r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             ui.label(RichText::new("Choose a long passphrase. It cannot be recovered: there is no server and no reset.").small().color(p.muted));
                         }
+                        ui.add_enabled(!self.pw.is_empty(), egui::Checkbox::new(&mut reveal, "Show password"));
+                        ui.data_mut(|d| d.insert_temp(reveal_id, reveal));
                         ui.add_space(6.0);
                         let label = if exists { "Unlock" } else { "Create vault" };
                         let clicked = ui.add_enabled(!self.unlocking, ui::primary(&p, label).min_size(egui::vec2(ui.available_width(), 36.0))).clicked();

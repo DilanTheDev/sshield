@@ -428,12 +428,12 @@ impl App {
                 .desired_width(760.0_f32.min(ui.available_width()))
                 .font(egui::TextStyle::Monospace),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.key_pass)
-                .password(true)
-                .hint_text("Passphrase (if the key has one)")
-                .desired_width(260.0)
-                .margin(egui::Margin::symmetric(10, 7)),
+        ui::secret_field_mem(
+            ui,
+            &mut self.key_pass,
+            "key_pass",
+            "Passphrase (if the key has one)",
+            260.0,
         );
         if ui.button("Import").clicked() {
             let src = self.key_import.trim().to_string();
@@ -532,10 +532,12 @@ impl App {
     pub(super) fn settings_security(&mut self, ui: &mut egui::Ui) {
         ui.heading("Master password");
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_pw)
-                    .password(true)
-                    .hint_text("new master password (min 8)"),
+            ui::secret_field_mem(
+                ui,
+                &mut self.new_pw,
+                "new_pw",
+                "new master password (min 8)",
+                220.0,
             );
             if ui.button("Change").clicked() {
                 if self.new_pw.chars().count() < 8 {
